@@ -1,6 +1,7 @@
 #include "bh_network_codec.h"
 #include "../Math/bh_fp.h"
 #include "../Math/bh_round.h"
+#include "../Game/Player/bh_player_propulsion.h"
 #include <float.h>
 #include <string.h>
 
@@ -133,6 +134,36 @@ int bh_packet_write_position(BHPacketWriter *packet_writer, const BHWorldGeometr
     packet_writer->error = BH_PACKET_OK;
     return 1;
 }
+int bh_packet_write_player_pose(BHPacketWriter *writer, unsigned short slot, const BHWorldGeometry *world,
+                                 unsigned short index, const BHVec3 *position, const BHVec3 *angles,
+                                 unsigned char flags, const float *propulsion)
+{
+    unsigned char data[4 + BH_PROPULSION_CHANNELS] = {0};
+    unsigned char id[2];
+    bh_packet_write_u16(id, slot);
+    for (unsigned int i = 0; i < 3; ++i)
+        data[i] = (unsigned char)(__int64)((double)bh_vec3_component(angles, i) * 40.7436637878418);
+    data[3] = flags;
+    if (propulsion)
+        for (unsigned int i = 0; i < BH_PROPULSION_CHANNELS; ++i)
+        {
+            float channel = propulsion[i] * BH_PROPULSION_WIRE_SCALE;
+            if (channel > 0)
+                data[4 + i] = channel >= 255 ? 255 : (unsigned char)(channel + .5f);
+        }
+    return bh_packet_append(writer, id, sizeof(id)) &&
+           bh_packet_write_position(writer, world, index, position) == 1 &&
+           bh_packet_append(writer, data, sizeof(data));
+}
+
+int bh_packet_build_player_shot(void *bytes, unsigned long capacity, unsigned short tick,
+                                const unsigned char shot[5], unsigned long *size)
+{
+    BHPacketWriter writer;
+    return bh_packet_begin(&writer, bytes, capacity, 8, tick) &&
+           bh_packet_append(&writer, shot, 5) && bh_packet_finish(&writer, size);
+}
+
 int bh_packet_write_vector(BHPacketWriter *packet_writer, const BHVec3 *v, float scale)
 {
     unsigned char data[3];

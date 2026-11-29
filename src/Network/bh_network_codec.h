@@ -53,6 +53,13 @@ typedef struct BHPacketReader
    retain original masked unordered/infinite clamp behavior. */
 int bh_packet_write_position(BHPacketWriter *writer, const BHWorldGeometry *world, unsigned short world_index,
                              const BHVec3 *position);
+int bh_packet_write_player_pose(BHPacketWriter *, unsigned short slot, const BHWorldGeometry *, unsigned short index,
+                                 const BHVec3 *position, const BHVec3 *angles, unsigned char flags,
+                                 const float *propulsion);
+/* Complete primary/secondary player firing packet using the existing five-byte
+   payload: slot, count, spacing, weapon type, target slot. */
+int bh_packet_build_player_shot(void *bytes, unsigned long capacity, unsigned short tick,
+                                const unsigned char shot[5], unsigned long *size);
 /* 00423660: shared retained denominator scale/128; real VC5 CRT __ftol to
    signed 64-bit, signed low EAX clamped [-128,127], three ordered bytes.
    Zero scale keeps masked conversion behavior; no guessed rounding helper. */

@@ -189,11 +189,7 @@ static int hitscan(BHWeaponPulseContext *ctx, BHEntity *player, const BHVec3 *po
             random = rand();
             if (random & 1)
                 bh_script_debris_create(ctx->debris, 1, &point, 3, 5, .5f);
-            if (!target || !target->query)
-            {
-                ctx->error = 2;
-                return 0;
-            }
+            /* A resolved scenery receiver may have no damage callback. */
             if (target && target->query)
             {
                 packet.event = 2;

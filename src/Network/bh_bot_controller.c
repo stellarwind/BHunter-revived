@@ -1,0 +1,298 @@
+#include "bh_bot_controller.h"
+#include "../Camera/bh_camera_curve.h"
+#include "../Game/Weapons/bh_target_steering.h"
+#include "../Math/bh_rotation.h"
+#include "../World/Routes/bh_route_query.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+uint32_t bh_bot_random(uint32_t *seed)
+{
+    *seed = *seed * UINT32_C(1664525) + UINT32_C(1013904223);
+    return *seed >> 8;
+}
+
+void bh_bot_name(const BHNetworkGame *game, uint32_t *seed, char name[32])
+{
+    static const char *const first[] = {
+        "Neon", "Chrome", "Razor", "Jet", "Ghost", "Null", "Grid", "Nitro", "Hex", "Grim", "Vice", "Volt"
+    };
+    static const char *const last[] = {
+        "Jack", "Vex", "Flux", "Stray", "Fang", "Wraith", "Rat", "Hawk", "Shade", "Burn", "Crash", "Splice"
+    };
+    unsigned int combinations = sizeof(first) / sizeof(*first) * (sizeof(last) / sizeof(*last));
+    unsigned int pick = bh_bot_random(seed) % combinations, slot;
+    do
+    {
+        snprintf(name, 32, "%s %s", first[pick / (sizeof(last) / sizeof(*last))], last[pick % (sizeof(last) / sizeof(*last))]);
+        pick = (pick + 1) % combinations;
+        for (slot = 0; slot < BH_NETWORK_PLAYERS; ++slot)
+            if (game->players[slot].active && !strcmp(name, game->players[slot].name))
+                break;
+    } while (slot < BH_NETWORK_PLAYERS);
+}
+
+double bh_bot_distance_squared(const BHVec3 *a, const BHVec3 *b)
+{
+    double x = (double)a->x - b->x, y = (double)a->y - b->y, z = (double)a->z - b->z;
+    return x * x + y * y + z * z;
+}
+
+
+/* The snapshot maps a multiplayer target onto the existing BH route graph.
+   Players can fly outside that graph; the original pursuit owner requires a
+   graph room. Its actual position and motion are retained for aiming. */
+static BHWorldGeometry *route_room(const BHNavigation *nav, const BHVec3 *position)
+{
+    BHWorldGeometry *best = NULL;
+    double distance = HUGE_VAL;
+    for (unsigned long i = 0; i < nav->node_count; ++i)
+    {
+        BHWorldGeometry *room = nav->nodes[i].placement;
+        BHVec3 point = *position;
+        if (!room->navigation.count)
+            continue;
+        bh_world_clamp_point(room, &point);
+        double score = bh_bot_distance_squared(&point, position);
+        if (score < distance)
+        {
+            distance = score;
+            best = room;
+        }
+        if (!score)
+            break;
+    }
+    return best;
+}
+
+static void motion_query(BHEntity *entity, void *packet)
+{
+    struct { long event; BHVec3 position, velocity, acceleration; } *motion = packet;
+    if (motion->event == 3 || motion->event == 16)
+    {
+        motion->position = entity->position;
+        if (motion->event == 16)
+        {
+            motion->velocity = entity->velocity;
+            motion->acceleration = entity->acceleration;
+        }
+    }
+}
+
+static void record_shot(BHMultiplayerBot *bot, unsigned int weapon)
+{
+    bot->shot[0] = (unsigned char)bot->slot;
+    bot->shot[1] = 1;
+    bot->shot[2] = weapon == 2 ? 4 : 2;
+    bot->shot[3] = (unsigned char)weapon;
+    bot->shot[4] = (unsigned char)bot->target_slot;
+    bot->firing = 1;
+}
+
+int bh_bot_controller_init(BHBotController *ai, const BHActorPursuitRouteContext *source)
+{
+    memset(ai, 0, sizeof(*ai));
+    if (!source || !source->navigation || !source->navigation->node_count ||
+        !bh_entities_init(&ai->pool, BH_NETWORK_PLAYERS, NULL))
+        return 0;
+    if (!bh_network_bot_actor_simulation_init(&ai->actors, source, &ai->pool))
+    {
+        bh_bot_controller_close(ai);
+        return 0;
+    }
+    return 1;
+}
+
+void bh_bot_remove(BHBotController *ai, unsigned int slot)
+{
+    if (ai->slots[slot].brain)
+    {
+        bh_network_bot_actor_simulation_detach(&ai->actors, ai->slots[slot].brain);
+        bh_entity_release(&ai->pool, ai->slots[slot].brain);
+    }
+    memset(ai->slots + slot, 0, sizeof(ai->slots[slot]));
+}
+
+void bh_bot_controller_close(BHBotController *ai)
+{
+    bh_network_bot_actor_simulation_close(&ai->actors);
+    if (ai->pool.allocator.release)
+        bh_entities_dispose(&ai->pool);
+    memset(ai, 0, sizeof(*ai));
+}
+
+int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraStart *starts, uint32_t *random)
+{
+    BHVec3 position = starts[slot].position;
+    BHWorldGeometry *world = route_room(ai->actors.pursuit.navigation, &position);
+    if (!world)
+        return 0;
+    bh_bot_remove(ai, slot);
+    BHMultiplayerBot *bot = ai->slots + slot;
+    BHEntity *brain = bh_entity_acquire(&ai->pool);
+    if (!brain)
+        return 0;
+    brain->actor = (BHActorFields){0};
+    bot->brain = brain;
+    bot->ship = &bot->pose;
+    bot->slot = slot;
+    bot->killer = bot->target_slot = BH_NETWORK_PLAYERS;
+    bot->shield_frames = 5 * 30;
+    bh_world_clamp_point(world, &position);
+    brain->world = world;
+    BHActorRouteState route = {.current = world, .next = world, .portal_center = position,
+        .phase = 1.0f / 30, .duration = 1.0f / 30, .duration_ticks = 1,
+        .speed = 40, .speed_scale = 1, .u = .5f, .v = .5f, .jitter = .3f,
+        .sound = BH_SOUND_INVALID, .random = bh_bot_random(random),
+        .tick = (unsigned short)(bh_actor_route_now(&ai->actors.route) - 1)};
+    for (unsigned int i = 0; i < 4; ++i)
+        route.controls[i] = position;
+    bh_actor_route_write(brain, &route);
+    /* Type 11's constructor configuration, with player-protocol primary guns. */
+    brain->actor.kind = 6;
+    brain->actor.fade = brain->actor.pursuit = 1;
+    brain->actor.primary_weapon = (unsigned short)(bh_bot_random(random) % 3);
+    brain->actor.attack_cooldown = 20;
+    brain->actor.burst_frames = 60 / (brain->actor.primary_weapon == 1 ? 2 : 1);
+    if (!bh_network_bot_actor_simulation_attach(&ai->actors, brain))
+    {
+        bh_bot_remove(ai, slot);
+        return 0;
+    }
+    bot->pose.position = position;
+    bot->pose.world = world;
+    bot->pose.basis[0] = (BHVec3){1, 0, 0};
+    bot->pose.basis[1] = (BHVec3){0, 1, 0};
+    bot->pose.basis[2] = (BHVec3){0, 0, 1};
+    return 1;
+}
+
+unsigned char bh_bot_pose_flags(const BHMultiplayerBot *bot)
+{
+    if (bot->respawn_frames)
+        return BH_REMOTE_POSE_HIDDEN;
+    return (bot->shield_frames ? BH_REMOTE_POSE_SHIELD : 0) |
+           (bot->malfunction ? BH_REMOTE_POSE_SMOKE : 0);
+}
+
+int bh_bot_pose_due(const BHMultiplayerBot *bot, unsigned short tick, unsigned char previous_flags, int event)
+{
+    enum { POSE_INTERVAL = 3 };
+    return bot->firing || event || previous_flags != bh_bot_pose_flags(bot) ||
+           tick % POSE_INTERVAL == bot->slot % POSE_INTERVAL;
+}
+
+int bh_bot_hurt(BHMultiplayerBot *bot, float severity, unsigned int attacker)
+{
+    if (!bot->brain || bot->shield_frames || bot->respawn_frames || bot->malfunction || !isfinite(severity) || severity <= 0)
+        return 0;
+    bot->brain->actor.damage = fminf(1, bot->brain->actor.damage + severity);
+    bot->killer = attacker;
+    return 1;
+}
+
+static void sample_pose(BHMultiplayerBot *bot)
+{
+    BHActorFields *route = &bot->brain->actor;
+    BHVec3 next;
+    float phase = route->phase / route->duration;
+    bh_camera_curve(phase, &bot->pose.position, &route->route_start, &route->route_first,
+                    &route->route_second, &route->route_end);
+    bh_camera_curve(phase + 1.0f / 30, &next, &route->route_start, &route->route_first,
+                    &route->route_second, &route->route_end);
+    BHVec3 direction = {next.x - bot->pose.position.x, next.y - bot->pose.position.y,
+                        next.z - bot->pose.position.z};
+    float velocity_scale = 30 / route->duration;
+    bot->pose.velocity = (BHVec3){direction.x * velocity_scale, direction.y * velocity_scale, direction.z * velocity_scale};
+    bot->pose.euler = (BHVec3){atan2f(direction.x, direction.z),
+        -atan2f(direction.y, sqrtf(direction.x * direction.x + direction.z * direction.z)), 0};
+    BHMat34 matrix = {.m = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    bh_mat34_rotate_y(bot->pose.euler.x, &matrix);
+    bh_mat34_rotate_x(bot->pose.euler.y, &matrix);
+    for (unsigned int i = 0; i < 3; ++i)
+        bot->pose.basis[i] = (BHVec3){matrix.m[0][i], matrix.m[1][i], matrix.m[2][i]};
+    bot->pose.world = bot->brain->world;
+}
+
+int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate candidates[BH_NETWORK_PLAYERS])
+{
+    BHMultiplayerBot *bot = ai->slots + slot;
+    BHEntity *brain = bot->brain;
+    bot->firing = 0;
+    if (!brain)
+        return -1;
+    if (bot->respawn_frames)
+        return --bot->respawn_frames ? 0 : 2;
+    if (bot->shield_frames)
+        --bot->shield_frames;
+    /* Barletta: each full damage meter adds .2 wear. Malfunction blocks
+       further damage until the meter recovers below .5; the fifth cycle is
+       fatal. Recovery and respawn both grant five seconds of shielding. */
+    if (!bot->malfunction && brain->actor.damage >= 1)
+    {
+        ++bot->damage_cycles;
+        brain->actor.attack_frame = 0;
+        if (bot->damage_cycles >= 5)
+        {
+            bot->respawn_frames = 90;
+            brain->actor.target = NULL;
+            return 1;
+        }
+        bot->malfunction = 1;
+    }
+    else if (bot->malfunction && brain->actor.damage < .5f)
+    {
+        bot->malfunction = 0;
+        bot->shield_frames = 5 * 30;
+    }
+    brain->actor.damage = bot->shield_frames ? 0 : (float)((double)brain->actor.damage * .995);
+    unsigned int target = BH_NETWORK_PLAYERS;
+    double nearest = HUGE_VAL;
+    for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
+        if (i != slot && candidates[i].entity && candidates[i].world)
+        {
+            double distance = bh_bot_distance_squared(&bot->pose.position, &candidates[i].position);
+            if (distance < nearest)
+            {
+                nearest = distance;
+                target = i;
+            }
+        }
+    bot->target_slot = target;
+    brain->actor.target = NULL;
+    if (target < BH_NETWORK_PLAYERS)
+    {
+        const BHBotCandidate *candidate = candidates + target;
+        BHWorldGeometry *world = candidate->world;
+        if (bh_navigation_find(ai->actors.pursuit.navigation, world) < 0)
+            world = route_room(ai->actors.pursuit.navigation, &candidate->position);
+        bot->target_motion.world = world;
+        bot->target_motion.position = candidate->position;
+        bot->target_motion.velocity = candidate->velocity;
+        bot->target_motion.acceleration = candidate->acceleration;
+        bot->target_motion.query = motion_query;
+        if (world)
+            brain->actor.target = &bot->target_motion;
+    }
+    if (!bot->malfunction)
+    {
+        unsigned int weapon;
+        if (!bh_network_bot_actor_simulation_attack(&ai->actors, brain, &weapon))
+            return -1;
+        if (weapon != BH_NETWORK_BOT_NO_SHOT)
+            record_shot(bot, weapon);
+    }
+    brain->actor.phase += 1.0 / 30;
+    if (brain->actor.phase >= brain->actor.duration)
+    {
+        float remaining = brain->actor.phase - brain->actor.duration;
+        if (!bh_network_bot_actor_simulation_advance(&ai->actors, brain))
+            return -1;
+        brain->actor.phase = remaining;
+    }
+    if (!(brain->actor.duration > 0) || !isfinite(brain->actor.duration))
+        return -1;
+    sample_pose(bot);
+    return 0;
+}

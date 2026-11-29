@@ -37,7 +37,7 @@ def main():
         "-m32", "-march=i686", "-mfpmath=387", "-include", "src/Platform/bh_linux_compat.h",
     ]
     linux_sources = [] if windows else ["src/Math/bh_random.c"]
-    libraries = ["-lwinmm", "-lws2_32"] if windows else []
+    libraries = ["-lwinmm", "-lws2_32"] if windows else ["-lm"]
     out = (ROOT / args.output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     executable = out / ("BHunter-server.exe" if windows else "BHunter-server")
@@ -45,16 +45,32 @@ def main():
         candidate = Path(scratch) / executable.name
         subprocess.run(
             [
-                cc, "-std=gnu23", "-O2", "-flto", "-fno-strict-aliasing", *architecture,
+                cc, "-std=gnu23", "-O2", "-flto", "-fno-strict-aliasing", "-fwrapv",
+                "-ffunction-sections", "-fdata-sections", "-DBH_SERVER_HEADLESS", *architecture,
                 "-I", str(enet / "include"),
                 "src/server/bh_server_main.c", "src/server/bh_server_session.c", "src/server/bh_server_traffic.c",
+                "src/server/bh_server_bots.c", "src/server/bh_server_bot_world.c",
                 "src/Network/bh_network_game.c", "src/Network/bh_network_world.c", "src/Network/bh_network_world_load.c",
                 "src/Network/bh_network_codec.c", "src/Assets/bh_level_records.c", "src/Assets/bh_vfile.c",
+                "src/Math/bh_fp.c", "src/Math/bh_math.c", "src/Math/bh_position.c", "src/Math/bh_rotation.c",
+                "src/Math/bh_round.c", "src/Camera/bh_axis_snap.c", "src/Camera/bh_camera_curve.c",
+                "src/Game/Actors/bh_actor_pursuit_route.c", "src/Game/Actors/bh_actor_route.c",
+                "src/Network/bh_bot_controller.c", "src/Network/bh_network_bot_weapon_sim.c",
+                "src/Network/bh_network_bot_actor_simulation.c",
+                "src/Game/Entities/bh_entities.c", "src/Game/Entities/bh_entity_collision.c",
+                "src/Game/Weapons/bh_target_steering.c",
+                "src/Graphics/Models/bh_geometry.c", "src/Graphics/Models/bh_geometry_radius.c",
+                "src/Physics/bh_collision_model.c", "src/Physics/bh_collision_query.c",
+                "src/World/bh_bsp.c", "src/World/bh_portals.c", "src/World/bh_world_query.c",
+                "src/World/bh_scene.c", "src/World/bh_segment_query.c", "src/World/bh_world_geometry.c",
+                "src/World/bh_world_segment.c", "src/World/Routes/bh_navigation.c", "src/World/Routes/bh_route_choice.c",
+                "src/World/Routes/bh_route_curve_length.c", "src/World/Routes/bh_route_guided.c",
+                "src/World/Routes/bh_route_query.c",
                 *linux_sources,
                 *(str(enet / f"{name}.c") for name in (
                     "callbacks", "compress", "host", "list", "packet", "peer", "protocol", platform,
                 )),
-                *libraries, "-o", str(candidate),
+                "-Wl,--gc-sections", *libraries, "-o", str(candidate),
             ],
             cwd=ROOT, check=True,
         )

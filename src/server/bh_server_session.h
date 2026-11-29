@@ -9,6 +9,10 @@ typedef struct BHServerSession
     BHNetworkMessage world_message;
     BHNetworkRoster world_roster;
     void *world;
+    BHNetworkMessage bot_message;
+    BHNetworkRoster bot_roster;
+    int (*bot_tick)(void *);
+    void *bots;
     uint16_t tick, scores[BH_NETWORK_PLAYERS];
     float latency[BH_NETWORK_PLAYERS];
     int failed;
@@ -21,5 +25,7 @@ int bh_server_session_poll(BHServerSession *);
 /* Advance the session clock once per 30 Hz simulation step. */
 int bh_server_session_tick(BHServerSession *);
 void bh_server_session_close(BHServerSession *);
+void bh_server_session_roster(unsigned int slot, void *session);
+void bh_server_session_death(BHServerSession *, unsigned int victim, unsigned int attacker);
 
 #endif

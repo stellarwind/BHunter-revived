@@ -224,9 +224,7 @@ static int send_pose(BHPlayerTick *ctx, int reliable)
     BHWorldGeometry *world;
     unsigned long i;
     unsigned short slot;
-    unsigned char flags, angle, propulsion[BH_PROPULSION_CHANNELS] = {0};
-    int result;
-    float angles[3];
+    unsigned char flags;
     if (state->mode < 2)
         return 1;
     if (!reliable && state->send_delay)
@@ -248,21 +246,6 @@ static int send_pose(BHPlayerTick *ctx, int reliable)
             break;
     if (i == ctx->navigation->node_count)
         return fail(ctx, 1);
-    if (!bh_packet_begin(&ctx->writer, ctx->packet, 64, 4, (unsigned short)state->tick) ||
-        !bh_packet_append(&ctx->writer, &slot, 2))
-        return fail(ctx, 2);
-    result = bh_packet_write_position(&ctx->writer, world, (unsigned short)i, &entity->position);
-    if (result < 0)
-        return fail(ctx, 2);
-    if (!result)
-        return 1;
-    memcpy(angles, &entity->euler, sizeof(angles));
-    for (i = 0; i < 3; ++i)
-    {
-        angle = (unsigned char)(__int64)((double)angles[i] * 40.7436637878418);
-        if (!bh_packet_append(&ctx->writer, &angle, 1))
-            return fail(ctx, 2);
-    }
     if (state->death_frames >= DEATH_HIDE_FRAME)
         flags = BH_REMOTE_POSE_HIDDEN;
     else
@@ -275,16 +258,11 @@ static int send_pose(BHPlayerTick *ctx, int reliable)
         if (state->death_frames >= DEATH_WRECK_FRAME)
             flags |= BH_REMOTE_POSE_WRECK;
     }
-    if (!bh_packet_append(&ctx->writer, &flags, 1))
-        return fail(ctx, 2);
-    if (!(flags & (BH_REMOTE_POSE_WRECK | BH_REMOTE_POSE_HIDDEN)))
-        for (i = 0; i < sizeof(propulsion); ++i)
-        {
-            float channel = entity->player.propulsion.channels[1 + i] * BH_PROPULSION_WIRE_SCALE;
-            if (channel > 0)
-                propulsion[i] = channel >= 255 ? 255 : (unsigned char)(channel + .5f);
-        }
-    if (!bh_packet_append(&ctx->writer, propulsion, sizeof(propulsion)))
+    if (!bh_packet_begin(&ctx->writer, ctx->packet, 64, 4, (unsigned short)state->tick) ||
+        !bh_packet_write_player_pose(&ctx->writer, slot, world, (unsigned short)i, &entity->position,
+                                     &entity->euler, flags,
+                                     flags & (BH_REMOTE_POSE_WRECK | BH_REMOTE_POSE_HIDDEN) ? NULL :
+                                         entity->player.propulsion.channels + 1))
         return fail(ctx, 2);
     bh_network_packet_send(ctx->network->transport, &ctx->writer, 0, reliable);
     ++ctx->packets;

@@ -26,6 +26,7 @@
 #include "UI/bh_menu_profile.h"
 #include "Weapons/bh_target_construct.h"
 #include "Actors/bh_actor_response.h"
+#include "../Network/bh_listen_bots.h"
 #include "Effects/bh_effect_orbit_tick.h"
 #include "Effects/bh_effect_accelerated.h"
 #include "Effects/bh_effect_split_tick.h"
@@ -281,6 +282,7 @@ typedef struct BHGameApp
     BHNetworkTransport transport;
     BHRemotePackets remote_packets;
     BHRemoteMessages remote_messages;
+    BHListenBots bots;
     BHRemoteTick remote_tick;
     BHRemoteRender remote_render;
     BHRemoteQuery remote_query;
@@ -579,6 +581,15 @@ static void report_failure(const BHGameApp *app)
              app->lifetime.timers.error, app->world_reset.error, app->menu.error, app->flyby.error,
              app->camera_route.error, app->scene.error, app->schedule.error, app->actor_construct.error,
              app->actor_response.error, app->actor_attack.error, bh_sdl_error());
+    if (app->bots.messages)
+    {
+        size_t used = strlen(details);
+        snprintf(details + used, sizeof(details) - used,
+                 "\nBot slot %u: %s; route %d, attack %d, packet %d, fire %d, pulse %d, bot weapon %d.",
+                 app->bots.error_slot, app->bots.error ? app->bots.error : "none",
+                 app->bots.ai.actors.route.error, app->bots.ai.actors.attack_error, app->remote_packets.error,
+                 app->remote_fire.error, app->weapon_pulse.error, app->bots.weapons.error);
+    }
     log = fopen(path, "a");
     if (!log)
     {
@@ -2343,6 +2354,9 @@ static void network_menu_start(void *user, const char *address)
 static void network_roster(unsigned int slot, void *user)
 {
     BHGameApp *app = user;
+    if (app->network_game->hosting)
+        app->network_latency[slot] = 0;
+    bh_listen_bots_roster(&app->bots, slot);
     bh_remote_roster(&app->remote_messages, slot, app->network_game->hosting);
     if (app->network_log)
         fprintf(app->network_log, "roster slot=%u active=%d spawns=%lu error=%d\n", slot,
@@ -2500,6 +2514,15 @@ static void network_tick(BHGameApp *app)
     app->weapon_fire.local_id = app->weapon_pulse.local_id = active ? app->slot : -1;
     app->remote_query.local_id = (unsigned long)app->slot;
     memcpy(app->weapon_fire.remote, app->remote, sizeof(app->remote));
+    if (active && !app->player_state.paused && app->network_game->bot_damage &&
+        !bh_listen_bots_tick(&app->bots, network_roster, app))
+    {
+        if (app->network_log)
+            fprintf(app->network_log, "bot slot=%u failed to %s (route=%d packet=%d fire=%d)\n",
+                    app->bots.error_slot, app->bots.error, app->bots.ai.actors.route.error,
+                    app->remote_packets.error, app->remote_fire.error);
+        failure(app, 12);
+    }
     if (active && app->frame % 30 == 0)
         network_trace(app);
 }
@@ -2796,8 +2819,8 @@ static void cleanup(BHGameApp *app)
     free(app->reset_nodes);
 }
 static int run_world(const char *directory, const char *settings_path, int profile, const char *network_address,
-                     unsigned short network_port, const char *local_level, int vehicle, BHNetworkGame *game, int first,
-                     int *reload)
+                     unsigned short network_port, const char *local_level, int vehicle, unsigned int bots,
+                     BHNetworkGame *game, int first, int *reload)
 {
     BHGameApp *app;
     int result, default_vehicle;
@@ -2957,6 +2980,12 @@ static int run_world(const char *directory, const char *settings_path, int profi
             goto done;
         }
     }
+    if (bots && game->hosting && game->host &&
+        !bh_listen_bots_start(&app->bots, bots, &app->remote_messages, app->starts, &app->pursuit))
+    {
+        failure(app, 12);
+        goto done;
+    }
     manual_loop(app);
 
 done:
@@ -2982,6 +3011,7 @@ done:
     }
     if (app->network_log)
         fclose(app->network_log);
+    bh_listen_bots_close(&app->bots);
     free(app->network_positions.nodes);
     free(app->effect_indices);
     free(app->pulse_indices);
@@ -3000,13 +3030,14 @@ done:
 }
 
 int bh_game_app_run(const char *directory, const char *settings_path, int profile, const char *network_address,
-                    unsigned short network_port, const char *level, int vehicle)
+                    unsigned short network_port, const char *level, int vehicle, unsigned int bots)
 {
     BHNetworkGame game = {0};
     char settings[512];
     int first = 1, reload, result;
     if (!directory || strlen(directory) > 450 || !settings_path || strlen(settings_path) >= sizeof(settings) ||
-        (level && (!bh_level_name_valid(level) || network_address)))
+        (level && (!bh_level_name_valid(level) || network_address)) ||
+        (bots && (!network_port || network_address || bots >= BH_NETWORK_PLAYERS)))
         return 2;
     strcpy(settings, settings_path);
     bh_game_settings_load(bh_sdl_settings_file(BH_GAME_SETTINGS_FILENAME));
@@ -3014,7 +3045,7 @@ int bh_game_app_run(const char *directory, const char *settings_path, int profil
     {
         reload = 0;
         result = run_world(directory, settings, profile, network_address, network_port, level ? level : "", vehicle,
-                           &game, first, &reload);
+                           bots, &game, first, &reload);
         first = 0;
     } while (!result && reload);
     bh_sdl_close();

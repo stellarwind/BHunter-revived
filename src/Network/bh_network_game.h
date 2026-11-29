@@ -36,7 +36,7 @@ typedef struct BHNetworkScoreReport
 
 typedef struct BHNetworkPlayer
 {
-    int active;
+    int active, bot;
     unsigned long id;
     unsigned char car, pose_propulsion;
     char name[32];
@@ -46,6 +46,7 @@ typedef struct BHNetworkPlayer
 } BHNetworkPlayer;
 
 typedef void (*BHNetworkPickupGrant)(void *, const BHNetworkPickup *);
+typedef void (*BHNetworkBotDamage)(void *, unsigned int slot, unsigned int attacker, uint16_t tick, float severity);
 
 struct BHNetworkGame
 {
@@ -60,6 +61,8 @@ struct BHNetworkGame
     BHNetworkWorld world;
     BHNetworkPickupGrant pickup_grant;
     void *pickup_user;
+    BHNetworkBotDamage bot_damage;
+    void *bot_user;
     int world_sync, world_ready;
     unsigned long local_player;
     unsigned char local_car, server_pose_propulsion;
@@ -78,6 +81,7 @@ int bh_network_open_dedicated(BHNetworkGame *, unsigned short port, const BHLeve
 int bh_network_level_ready(BHNetworkGame *, uint64_t fingerprint);
 void bh_network_close(BHNetworkGame *);
 void bh_network_receive(BHNetworkGame *, BHNetworkMessage, BHNetworkRoster, void *);
+int bh_network_send_bot(BHNetworkGame *, unsigned int slot, const unsigned char *, unsigned long size);
 void bh_network_update_world(BHNetworkGame *);
 void bh_network_pickup_activate(BHNetworkGame *, BHNetworkPickup *);
 void bh_network_pickup_take(BHNetworkGame *, BHNetworkPickup *);

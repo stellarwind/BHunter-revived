@@ -277,6 +277,22 @@ int bh_network_packet_send(BHNetworkTransport *transport, BHPacketWriter *writer
     return bh_packet_finish(writer, &size) ? bh_network_send(transport, recipient, writer->data, size, reliable) : -1;
 }
 
+int bh_network_send_bot(BHNetworkGame *game, unsigned int slot, const unsigned char *bytes, unsigned long size)
+{
+    unsigned char wire[2 + BH_NETWORK_PACKET_CAPACITY];
+    if (!game->host || !game->hosting || slot >= BH_NETWORK_PLAYERS || !game->players[slot].active ||
+        !game->players[slot].bot || !bytes ||
+        !((size == PROPULSION_POSE_WIRE_SIZE - 2 && bytes[0] == 4) ||
+          (size == 13 && bytes[0] == 8)) || bytes[8] != slot)
+        return -1;
+    wire[0] = (unsigned char)(slot + 1);
+    wire[1] = 0;
+    memcpy(wire + 2, bytes, size);
+    ++game->sent[bytes[0]];
+    /* Keep bot packets ordered with roster removal and reuse of the same ID. */
+    return send_to(game, wire, size + 2, CONTROL);
+}
+
 static int open_game(BHNetworkGame *game, const char *address, unsigned short port, const char *name,
                      unsigned int car, int dedicated)
 {
@@ -466,6 +482,18 @@ static void receive_world_update(BHNetworkGame *game, const unsigned char *data,
     }
 }
 
+static void leave_slot(BHNetworkGame *game, unsigned int slot, BHNetworkRoster roster, void *user)
+{
+    unsigned char leave[] = {0, LEAVE, (unsigned char)(slot + 1)};
+    ENetPacket *notice;
+    game->players[slot].active = 0;
+    game->players[slot].peer = NULL;
+    roster(slot, user);
+    notice = enet_packet_create(leave, sizeof(leave), ENET_PACKET_FLAG_RELIABLE);
+    if (notice)
+        enet_host_broadcast(game->host, CONTROL, notice);
+}
+
 static void control(BHNetworkGame *game, ENetPeer *peer, const unsigned char *data, size_t size, BHNetworkRoster roster,
                     void *user)
 {
@@ -510,8 +538,15 @@ static void control(BHNetworkGame *game, ENetPeer *peer, const unsigned char *da
         }
         else if (data[1] != HELLO)
             return;
-        for (slot = game->dedicated ? 0 : 1; slot < BH_NETWORK_PLAYERS && game->players[slot].active; ++slot)
-            ;
+        slot = BH_NETWORK_PLAYERS;
+        for (unsigned int i = game->dedicated ? 0 : 1; i < BH_NETWORK_PLAYERS; ++i)
+            if (!game->players[i].active)
+            {
+                slot = i;
+                break;
+            }
+            else if (game->players[i].bot)
+                slot = i;
         if (slot == BH_NETWORK_PLAYERS)
             return;
         welcome[2] = (unsigned char)(slot + 1);
@@ -526,6 +561,8 @@ static void control(BHNetworkGame *game, ENetPeer *peer, const unsigned char *da
             return;
         }
         enet_peer_timeout(peer, 8, 2500, HANDSHAKE_TIMEOUT_MS);
+        if (game->players[slot].active)
+            leave_slot(game, slot, roster, user);
         memset(game->players + slot, 0, sizeof(game->players[slot]));
         memcpy(game->players[slot].name, data + 3, 31);
         game->players[slot].name[31] = 0;
@@ -640,7 +677,7 @@ int bh_network_shot_pattern_valid(unsigned int type, unsigned int count, unsigne
         {1, 0}  /* Pulse projectile */
     };
     return type < sizeof(patterns) / sizeof(patterns[0]) &&
-           count == patterns[type].count && spacing == patterns[type].spacing;
+           (count == patterns[type].count || (type <= 2 && count == 1)) && spacing == patterns[type].spacing;
 }
 
 static void gameplay(BHNetworkGame *game, const ENetEvent *event, BHNetworkMessage receive, void *user)
@@ -713,6 +750,17 @@ static void gameplay(BHNetworkGame *game, const ENetEvent *event, BHNetworkMessa
     if (!game->hosting && game->world_sync && type == BH_NETWORK_PROP_DESTROYED &&
         !bh_network_world_record_prop(&game->world, bh_packet_read_u16(bytes + 8)))
         goto reject;
+    if (game->hosting && to && to <= BH_NETWORK_PLAYERS && game->players[to - 1].bot &&
+        game->players[to - 1].active)
+    {
+        if (type == 7 && size == 21 && event->channelID == CONTROL &&
+            bh_packet_read_u16(bytes + 16) == from - 1 && game->bot_damage)
+        {
+            ++game->received[type];
+            game->bot_damage(game->bot_user, to - 1, from - 1, bh_packet_read_u16(bytes + 2), bytes[18] / 128.0f);
+        }
+        return;
+    }
     if (game->hosting && to != server)
         send_to(game, wire, size, event->channelID);
     if (!to || to == (game->hosting ? server : game->local_player))
@@ -807,15 +855,7 @@ void bh_network_receive(BHNetworkGame *game, BHNetworkMessage receive, BHNetwork
             {
                 unsigned int slot = peer_slot(game, event.peer);
                 if (slot < BH_NETWORK_PLAYERS)
-                {
-                    unsigned char leave[] = {0, LEAVE, (unsigned char)(slot + 1)};
-                    game->players[slot].active = 0;
-                    game->players[slot].peer = NULL;
-                    roster(slot, user);
-                    ENetPacket *notice = enet_packet_create(leave, sizeof(leave), ENET_PACKET_FLAG_RELIABLE);
-                    if (notice)
-                        enet_host_broadcast(game->host, CONTROL, notice);
-                }
+                    leave_slot(game, slot, roster, user);
             }
             break;
         default:

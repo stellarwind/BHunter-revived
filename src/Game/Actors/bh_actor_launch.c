@@ -11,6 +11,14 @@ static __inline float rf(double v)
     read.bits = written.bits;
     return read.value;
 }
+/* Multiplayer keeps passive traffic (civilian and police models). Armed
+   hunters, suspects and their mission variants belong only to story mode;
+   multiplayer player bots use a separate controller and roster. */
+static int multiplayer_traffic_type(unsigned long type)
+{
+    return type == 0 || type == 3;
+}
+
 static unsigned short current_tick(BHActorLaunchContext *ctx)
 {
     BHActorRouteContext *route = (ctx->actors && ctx->actors->response && ctx->actors->response->damage)
@@ -37,6 +45,8 @@ BHEntity *bh_actor_launch(BHActorLaunchContext *ctx, BHWorldGeometry *world, uns
     ctx->error = 0;
     r = (unsigned long)rand();
     r += (unsigned long)rand() * 65536UL;
+    if (ctx->mode > 1 && !multiplayer_traffic_type(type))
+        return NULL;
     if (type == 0 || type == 3)
     {
         if (ctx->mode == 3)
@@ -131,6 +141,11 @@ int bh_actor_launch_receive(BHActorLaunchContext *ctx, void *bytes, unsigned lon
     tag = (short)((unsigned short)p[4] | ((unsigned short)p[5] << 8));
     --ctx->stats->accepted;
     ++*ctx->good;
+    if (ctx->mode > 1 && !multiplayer_traffic_type(p[6]))
+    {
+        ++ctx->received;
+        return 1;
+    }
     tick = (unsigned short)ctx->reader.data[2] | ((unsigned short)ctx->reader.data[3] << 8);
     saved = bh_actor_route_now(ctx->actors->response->damage->route);
     bh_actor_route_set_tick(ctx->actors->response->damage->route, tick);

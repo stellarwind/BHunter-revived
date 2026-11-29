@@ -30,7 +30,7 @@ static void send_clock(BHServerSession *session, unsigned long recipient, int re
     {
         int tick = (int)((int16_t)session->tick + (double)session->latency[i]);
         bh_packet_write_u16(payload + 2 * i, (uint16_t)tick);
-        if (session->game.players[i].active)
+        if (session->game.players[i].active && session->game.players[i].peer)
         {
             sum += session->latency[i];
             ++players;
@@ -44,7 +44,7 @@ static void send_clock(BHServerSession *session, unsigned long recipient, int re
     }
 }
 
-static void roster(unsigned int slot, void *user)
+void bh_server_session_roster(unsigned int slot, void *user)
 {
     BHServerSession *session = user;
     const BHNetworkPlayer *player = &session->game.players[slot];
@@ -55,18 +55,28 @@ static void roster(unsigned int slot, void *user)
     {
         bh_network_roster_payload(player, payload);
         send_packet(session, 3, payload, sizeof(payload), 0, 1);
-        for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
+        for (unsigned int i = 0; player->peer && i < BH_NETWORK_PLAYERS; ++i)
             if (i != slot && session->game.players[i].active)
             {
                 bh_network_roster_payload(&session->game.players[i], payload);
                 send_packet(session, 3, payload, sizeof(payload), player->id, 1);
             }
         send_scores(session);
-        if (session->world_roster)
+        if (player->peer && (session->world_roster || session->bots))
             send_clock(session, player->id, 1);
     }
-    if (session->world_roster)
+    if (session->bot_roster)
+        session->bot_roster(slot, session->bots);
+    if (session->world_roster && !player->bot)
         session->world_roster(slot, session->world);
+}
+
+void bh_server_session_death(BHServerSession *session, unsigned int victim, unsigned int attacker)
+{
+    --session->scores[victim];
+    if (attacker < BH_NETWORK_PLAYERS && session->game.players[attacker].active)
+        ++session->scores[attacker];
+    send_scores(session);
 }
 
 static void message(void *packet, unsigned long size, void *user)
@@ -82,15 +92,15 @@ static void message(void *packet, unsigned long size, void *user)
     }
     else if (bytes[0] == 11)
     {
-        unsigned int slot = bytes[8];
-        unsigned int attacker = bytes[9];
-        --session->scores[slot];
-        if (attacker < BH_NETWORK_PLAYERS && session->game.players[attacker].active)
-            ++session->scores[attacker];
-        send_scores(session);
+        bh_server_session_death(session, bytes[8], bytes[9]);
     }
-    else if (session->world_message)
-        session->world_message(packet, size, session->world);
+    else
+    {
+        if (session->bot_message)
+            session->bot_message(packet, size, session->bots);
+        if (session->world_message)
+            session->world_message(packet, size, session->world);
+    }
 }
 
 int bh_server_session_open(BHServerSession *session, unsigned short port, const BHLevelIdentity *level,
@@ -107,7 +117,7 @@ int bh_server_session_open(BHServerSession *session, unsigned short port, const 
 
 int bh_server_session_poll(BHServerSession *session)
 {
-    bh_network_receive(&session->game, message, roster, session);
+    bh_network_receive(&session->game, message, bh_server_session_roster, session);
     return session->game.host && !session->failed && !session->game.disconnected;
 }
 
@@ -116,6 +126,8 @@ int bh_server_session_tick(BHServerSession *session)
     bh_network_update_world(&session->game);
     if (!(++session->tick & 63))
         send_clock(session, 0, 0);
+    if (session->bot_tick && !session->bot_tick(session->bots))
+        session->failed = 1;
     return !session->failed;
 }
 
