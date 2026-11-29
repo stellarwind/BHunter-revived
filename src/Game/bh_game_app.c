@@ -17,6 +17,7 @@
 #include "../Graphics/Geometry/bh_sprite_quad.h"
 #include "../Graphics/bh_horizon_color.h"
 #include "../Graphics/Models/bh_model_path.h"
+#include "../Graphics/Models/bh_model_images.h"
 #include "../Graphics/Textures/bh_texture_policy.h"
 #include "../Graphics/Loading/bh_loading_image.h"
 #include "../World/bh_light_config.h"
@@ -302,6 +303,7 @@ typedef struct BHGameApp
     char network_address[16];
     long network_ship, network_scenario;
     unsigned long network_car_models[BH_NETWORK_CARS];
+    unsigned long network_vanos_wreck;
     int network_playing, network_cancel_pressed;
     BHNetworkWorldBinding world_binding;
     BHHudScores scores;
@@ -2158,9 +2160,32 @@ static void network_prop_destroyed(void *user, BHEntity *actor)
             return;
         }
 }
+static int network_vanos_wreck_ready(BHGameApp *app)
+{
+    if (app->network_vanos_wreck)
+        return 1;
+    BHTextureImage *texture = bh_texture_load(app->models.textures, "UNDERG29.PCX");
+    if (!texture)
+        return 0;
+    unsigned long handle = bh_render_resources_load_model(&app->resources, "vanos.bsp");
+    const BHDrawResource *resource = bh_render_resources_lookup(handle, &app->resources);
+    if (!resource || resource->tag != BH_RESOURCE_TAG_MODEL)
+        return 0;
+    /* Own a separate model/material array; intact vans share the original. The
+       resource registry also owns this variant's cache and teardown. */
+    BHModel *model = resource->data.model.instance->model;
+    long material = bh_model_image_find(model, "VANOS.PCX");
+    if (!bh_model_image_replace(model, material, texture))
+        return 0;
+    app->network_vanos_wreck = handle;
+    return 1;
+}
+
 static int network_bind(BHGameApp *app)
 {
     unsigned long i, count = app->editor_world.count;
+    if (!network_vanos_wreck_ready(app))
+        return 0;
     if (!app->network_positions.nodes)
     {
         if (!count || count > 65535)
@@ -2241,7 +2266,9 @@ static int network_bind(BHGameApp *app)
     app->remote_render = (BHRemoteRender){.queue = &app->queue,
                                           .sound = &app->sound,
                                           .spark_texture = bh_bootstrap_value(&app->bootstrap, 0x4f0094),
-                                          .wreck_model = app->player_tick.resources.death_model,
+                                          .wreck_model = bh_bootstrap_value(&app->bootstrap, 0x4d195c),
+                                          .vanos_model = app->network_car_models[BH_NETWORK_CAR_VANOS],
+                                          .vanos_wreck_model = app->network_vanos_wreck,
                                           .thrust_texture = app->player_scene.trail_image};
     app->remote_tick = (BHRemoteTick){.fire = &app->remote_fire,
                                       .world = &app->segment,
@@ -2453,6 +2480,7 @@ static int network_poll(BHGameApp *app)
         app->flyby.scenario_model_override = 0;
         app->flyby.scenario_force_override = NULL;
         app->player_query.vanos_damage_resistance = 0;
+        app->player_tick.resources.death_model = bh_bootstrap_value(&app->bootstrap, 0x4d195c);
         if (was_playing && !bh_player_leave_network(&app->player_tick))
             return failure(app, 12);
         if (was_playing)
@@ -2477,6 +2505,8 @@ static int network_poll(BHGameApp *app)
         BHMenuRuntime *entry = app->network_entry;
         unsigned int car = game->local_car;
         int vanos = car == BH_NETWORK_CAR_VANOS;
+        app->player_tick.resources.death_model = vanos ? app->network_vanos_wreck :
+            bh_bootstrap_value(&app->bootstrap, 0x4d195c);
         app->slot = (long)game->local_player - 1;
         app->flyby.player_slot = &app->slot;
         app->network_scenario = car < BH_NETWORK_CAR_IABAT ? car : 0;

@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Same 30 Hz death stages as bh_player_tick; bot ownership stays here. */
+enum { DEATH_WRECK_FRAME = 75, DEATH_HIDE_FRAME = 95, DEATH_RESPAWN_FRAME = 200 };
+
 uint32_t bh_bot_random(uint32_t *seed)
 {
     *seed = *seed * UINT32_C(1664525) + UINT32_C(1013904223);
@@ -143,7 +146,7 @@ int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraSta
     brain->world = world;
     BHActorRouteState route = {.current = world, .next = world, .portal_center = position,
         .phase = 1.0f / 30, .duration = 1.0f / 30, .duration_ticks = 1,
-        .speed = 40, .speed_scale = 1, .u = .5f, .v = .5f, .jitter = .3f,
+        .speed = 50, .speed_scale = 1, .u = .5f, .v = .5f, .jitter = .3f,
         .sound = BH_SOUND_INVALID, .random = bh_bot_random(random),
         .tick = (unsigned short)(bh_actor_route_now(&ai->actors.route) - 1)};
     for (unsigned int i = 0; i < 4; ++i)
@@ -170,9 +173,10 @@ int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraSta
 
 unsigned char bh_bot_pose_flags(const BHMultiplayerBot *bot)
 {
-    if (bot->respawn_frames)
+    if (bot->death_frames >= DEATH_HIDE_FRAME)
         return BH_REMOTE_POSE_HIDDEN;
     return (bot->shield_frames ? BH_REMOTE_POSE_SHIELD : 0) |
+           (bot->death_frames >= DEATH_WRECK_FRAME ? BH_REMOTE_POSE_WRECK : 0) |
            (bot->malfunction ? BH_REMOTE_POSE_SMOKE : 0);
 }
 
@@ -185,7 +189,7 @@ int bh_bot_pose_due(const BHMultiplayerBot *bot, unsigned short tick, unsigned c
 
 int bh_bot_hurt(BHMultiplayerBot *bot, float severity, unsigned int attacker)
 {
-    if (!bot->brain || bot->shield_frames || bot->respawn_frames || bot->malfunction || !isfinite(severity) || severity <= 0)
+    if (!bot->brain || bot->shield_frames || bot->death_frames || bot->malfunction || !isfinite(severity) || severity <= 0)
         return 0;
     bot->brain->actor.damage = fminf(1, bot->brain->actor.damage + severity);
     bot->killer = attacker;
@@ -215,6 +219,31 @@ static void sample_pose(BHMultiplayerBot *bot)
     bot->pose.world = bot->brain->world;
 }
 
+static int resume_route(BHBotController *ai, BHMultiplayerBot *bot)
+{
+    BHWorldGeometry *room = route_room(ai->actors.pursuit.navigation, &bot->pose.position);
+    if (!room)
+        return 0;
+    BHEntity *brain = bot->brain;
+    bh_network_bot_actor_simulation_detach(&ai->actors, brain);
+    BHActorRouteState route;
+    bh_actor_route_read(brain, &route);
+    route.current = route.next = room;
+    route.portal_center = bot->pose.position;
+    for (unsigned int i = 0; i < 4; ++i)
+        route.controls[i] = bot->pose.position;
+    route.phase = route.duration = 1.0f / 30;
+    route.duration_ticks = 1;
+    route.tick = (unsigned short)(bh_actor_route_now(&ai->actors.route) - 1);
+    bh_actor_route_write(brain, &route);
+    brain->world = room;
+    brain->actor.target = NULL;
+    brain->actor.forced_pursuit = 0;
+    brain->actor.attack_frame = 0;
+    bot->pose.angular_velocity = (BHVec3){0};
+    return bh_network_bot_actor_simulation_attach(&ai->actors, brain);
+}
+
 int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate candidates[BH_NETWORK_PLAYERS])
 {
     BHMultiplayerBot *bot = ai->slots + slot;
@@ -222,8 +251,34 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
     bot->firing = 0;
     if (!brain)
         return -1;
-    if (bot->respawn_frames)
-        return --bot->respawn_frames ? 0 : 2;
+    if (bot->death_frames)
+    {
+        ++bot->death_frames;
+        if (bot->death_frames == DEATH_RESPAWN_FRAME)
+            return BH_BOT_TICK_RESPAWN;
+        if (bot->death_frames < DEATH_HIDE_FRAME)
+        {
+            if (!bh_network_bot_bounce_tick(&bot->bounce, ai->collision, bot->collision_entity, &bot->pose))
+                return BH_BOT_TICK_ERROR;
+            if (bot->death_frames > DEATH_WRECK_FRAME)
+            {
+                /* The player wreck loses momentum after the model swap. */
+                for (unsigned int i = 0; i < 3; ++i)
+                {
+                    bh_vec3_set_component(&bot->bounce.velocity, i, bh_vec3_component(&bot->bounce.velocity, i) * .9f);
+                    bh_vec3_set_component(&bot->bounce.acceleration, i, bh_vec3_component(&bot->bounce.acceleration, i) * .9f);
+                }
+                bot->pose.velocity = bot->bounce.velocity;
+            }
+        }
+        else
+            bot->pose.velocity = bot->pose.angular_velocity = (BHVec3){0};
+        if (bot->death_frames == DEATH_WRECK_FRAME)
+            return BH_BOT_TICK_WRECK;
+        if (bot->death_frames == DEATH_HIDE_FRAME)
+            return BH_BOT_TICK_HIDDEN;
+        return BH_BOT_TICK_NORMAL;
+    }
     if (bot->shield_frames)
         --bot->shield_frames;
     /* Barletta: each full damage meter adds .2 wear. Malfunction blocks
@@ -233,20 +288,27 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
     {
         ++bot->damage_cycles;
         brain->actor.attack_frame = 0;
+        bot->malfunction = 1;
+        brain->actor.target = NULL;
+        bot->target_slot = BH_NETWORK_PLAYERS;
+        bh_network_bot_bounce_begin(&bot->bounce, &bot->pose);
         if (bot->damage_cycles >= 5)
         {
-            bot->respawn_frames = 90;
-            brain->actor.target = NULL;
-            return 1;
+            bot->death_frames = 1;
+            return BH_BOT_TICK_DIED;
         }
-        bot->malfunction = 1;
     }
     else if (bot->malfunction && brain->actor.damage < .5f)
     {
         bot->malfunction = 0;
         bot->shield_frames = 5 * 30;
+        brain->actor.damage = 0;
+        /* Resume at the physical recovery point, never the suspended curve. */
+        return resume_route(ai, bot) ? 0 : -1;
     }
     brain->actor.damage = bot->shield_frames ? 0 : (float)((double)brain->actor.damage * .995);
+    if (bot->malfunction)
+        return bh_network_bot_bounce_tick(&bot->bounce, ai->collision, bot->collision_entity, &bot->pose) ? 0 : -1;
     unsigned int target = BH_NETWORK_PLAYERS;
     double nearest = HUGE_VAL;
     for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)

@@ -106,7 +106,7 @@ static int send_pose(BHServerBots *owner, const BHMultiplayerBot *bot)
     return bh_packet_begin(&writer, packet, sizeof(packet), 4, (unsigned short)owner->tick) &&
            bh_packet_write_player_pose(&writer, slot, ship->world, (unsigned short)(ship->world - owner->world.worlds),
                                         &ship->position, &ship->euler, flags,
-                                        flags & BH_REMOTE_POSE_HIDDEN ? NULL : ship->player.propulsion.channels + 1) &&
+                                        flags & (BH_REMOTE_POSE_WRECK | BH_REMOTE_POSE_HIDDEN) ? NULL : ship->player.propulsion.channels + 1) &&
            bh_packet_finish(&writer, &size) && bh_network_send_bot(&owner->session->game, slot, packet, size) == 0;
 }
 
@@ -228,6 +228,7 @@ static int step(void *user)
         unsigned char previous = (unsigned char)entity->remote.pose_flags;
         if (!player->active || !player->bot)
             continue;
+        bot->collision_entity = entity;
         int event = bh_bot_tick(&owner->ai, i, targets);
         if (event < 0)
         {
@@ -235,13 +236,11 @@ static int step(void *user)
                     i, owner->ai.actors.route.error, owner->ai.actors.attack_error);
             return 0;
         }
-        if (event == 1)
+        if (event == BH_BOT_TICK_DIED)
         {
             bh_server_session_death(owner->session, i, bot->killer == i ? BH_NETWORK_PLAYERS : bot->killer);
-            if (!death_effect(owner, i, &bot->ship->position, BH_NETWORK_DEATH_FINAL))
-                return 0;
         }
-        if (event == 2 && !spawn(owner, i))
+        if (event == BH_BOT_TICK_RESPAWN && !spawn(owner, i))
             return 0;
         entity->velocity = bot->ship->velocity;
         entity->position = bot->ship->position;
@@ -249,6 +248,10 @@ static int step(void *user)
         entity->remote.pose_flags = bh_bot_pose_flags(bot);
         if (bh_bot_pose_due(bot, tick, previous, event) &&
             !send_pose(owner, bot))
+            return 0;
+        if ((event == BH_BOT_TICK_WRECK || event == BH_BOT_TICK_HIDDEN) &&
+            !death_effect(owner, i, &bot->ship->position,
+                event == BH_BOT_TICK_WRECK ? BH_NETWORK_DEATH_FIRST : BH_NETWORK_DEATH_FINAL))
             return 0;
     }
     for (unsigned long i = 0; i < owner->world.wire.node_count; ++i)
@@ -299,6 +302,7 @@ BHServerBots *bh_server_bots_load(BHServerSession *session, const BHLevelRecords
         bh_server_bots_close(owner);
         return NULL;
     }
+    owner->ai.collision = &owner->world.collision;
     session->bots = owner;
     session->bot_tick = step;
     session->bot_roster = roster;

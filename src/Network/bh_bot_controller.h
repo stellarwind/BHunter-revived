@@ -17,9 +17,11 @@ typedef struct BHMultiplayerBot
     BHEntity *brain;
     BHEntity pose, target_motion;
     BHEntity *ship;
-    unsigned int slot, target_slot, killer, respawn_frames, shield_frames;
+    unsigned int slot, target_slot, killer, death_frames, shield_frames;
     unsigned int damage_cycles;
     int malfunction;
+    BHPhysicsState bounce;
+    BHEntity *collision_entity;
     unsigned char shot[5];
     int firing;
 } BHMultiplayerBot;
@@ -28,6 +30,7 @@ typedef struct BHBotController
 {
     BHEntityPool pool;
     BHNetworkBotActorSimulation actors;
+    BHWorldSegmentContext *collision;
     BHMultiplayerBot slots[BH_NETWORK_PLAYERS];
 } BHBotController;
 
@@ -38,7 +41,16 @@ int bh_bot_controller_init(BHBotController *, const BHActorPursuitRouteContext *
 void bh_bot_controller_close(BHBotController *);
 int bh_bot_spawn(BHBotController *, unsigned int slot, const BHPlayerCameraStart *, uint32_t *);
 void bh_bot_remove(BHBotController *, unsigned int slot);
-/* Returns -1 on failure, 1 on death, 2 when ready to respawn, 0 otherwise. */
+typedef enum BHBotTickResult
+{
+    BH_BOT_TICK_ERROR = -1,
+    BH_BOT_TICK_NORMAL,
+    BH_BOT_TICK_DIED,
+    BH_BOT_TICK_RESPAWN,
+    BH_BOT_TICK_WRECK,
+    BH_BOT_TICK_HIDDEN
+} BHBotTickResult;
+/* One-shot lifecycle events; presentation uses the existing player protocol. */
 int bh_bot_tick(BHBotController *, unsigned int slot, const BHBotCandidate candidates[BH_NETWORK_PLAYERS]);
 int bh_bot_hurt(BHMultiplayerBot *, float severity, unsigned int attacker);
 unsigned char bh_bot_pose_flags(const BHMultiplayerBot *);

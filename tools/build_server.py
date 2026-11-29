@@ -57,6 +57,7 @@ def main():
                 "src/Game/Actors/bh_actor_pursuit_route.c", "src/Game/Actors/bh_actor_route.c",
                 "src/Network/bh_bot_controller.c", "src/Network/bh_network_bot_weapon_sim.c",
                 "src/Network/bh_network_bot_actor_simulation.c",
+                "src/Physics/bh_physics_response.c",
                 "src/Game/Entities/bh_entities.c", "src/Game/Entities/bh_entity_collision.c",
                 "src/Game/Weapons/bh_target_steering.c",
                 "src/Graphics/Models/bh_geometry.c", "src/Graphics/Models/bh_geometry_radius.c",

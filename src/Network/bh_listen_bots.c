@@ -97,6 +97,7 @@ int bh_listen_bots_start(BHListenBots *bots, unsigned int count, BHRemoteMessage
         return 0;
     bots->count = count;
     bots->messages = messages;
+    bots->ai.collision = messages->packets->tick->world;
     bots->starts = starts;
     bots->random = (uint32_t)time(NULL) ^ (uint32_t)(uintptr_t)bots;
     if (!bh_network_bot_weapon_sim_init(&bots->weapons, messages->packets->tick->world,
@@ -183,14 +184,21 @@ static int report_death(BHListenBots *bots, BHMultiplayerBot *bot, unsigned shor
         !bh_packet_append(&writer, report, sizeof(report)) || !bh_packet_finish(&writer, &size) ||
         !bh_remote_host_message(bots->messages, packet, size, sizeof(packet)))
         return 0;
-    BHVec3 position = bot->ship->position;
-    bh_script_explosion_visual(bots->messages->explosions, &position, 1.2f, 14, .85f);
-    unsigned char stage = BH_NETWORK_DEATH_FINAL;
+    return 1;
+}
+
+static int death_effect(BHListenBots *bots, const BHMultiplayerBot *bot, unsigned short tick, unsigned char stage)
+{
+    BHRemotePackets *packets = bots->messages->packets;
+    unsigned char packet[64];
+    unsigned long size;
+    BHPacketWriter writer;
     long index = bh_navigation_find(packets->navigation, bot->ship->world);
     return index >= 0 && bh_packet_begin(&writer, packet, sizeof(packet), BH_NETWORK_DEATH_EFFECT, tick) &&
-        bh_packet_write_position(&writer, bot->ship->world, (unsigned short)index, &position) == 1 &&
-        bh_packet_append(&writer, &stage, 1) &&
-        bh_network_packet_send(bots->messages->transport, &writer, 0, 1) == 0;
+        bh_packet_write_position(&writer, bot->ship->world, (unsigned short)index, &bot->ship->position) == 1 &&
+        bh_packet_append(&writer, &stage, 1) && bh_packet_finish(&writer, &size) &&
+        bh_remote_host_message(bots->messages, packet, size, sizeof(packet)) &&
+        bh_network_send(bots->messages->transport, 0, packet, size, 1) == 0;
 }
 
 int bh_listen_bots_tick(BHListenBots *bots, BHNetworkRoster roster, void *user)
@@ -243,16 +251,21 @@ int bh_listen_bots_tick(BHListenBots *bots, BHNetworkRoster roster, void *user)
             body->query = bot_query;
         }
         unsigned char previous = bh_bot_pose_flags(bot);
+        bot->collision_entity = body;
         int event = bh_bot_tick(&bots->ai, i, targets);
         if (event < 0 || !packets->remote[i])
             return 0;
         bots->error = "report bot death";
-        if (event == 1 && !report_death(bots, bot, tick))
+        if (event == BH_BOT_TICK_DIED && !report_death(bots, bot, tick))
             return 0;
-        if (event == 2 && !bh_bot_spawn(&bots->ai, i, bots->starts, &bots->random))
+        if (event == BH_BOT_TICK_RESPAWN && !bh_bot_spawn(&bots->ai, i, bots->starts, &bots->random))
             return 0;
         bots->error = "publish player pose";
         if (!publish_pose(bots, bot, tick, bh_bot_pose_due(bot, tick, previous, event)))
+            return 0;
+        bots->error = "publish bot death effect";
+        if ((event == BH_BOT_TICK_WRECK || event == BH_BOT_TICK_HIDDEN) &&
+            !death_effect(bots, bot, tick, event == BH_BOT_TICK_WRECK ? BH_NETWORK_DEATH_FIRST : BH_NETWORK_DEATH_FINAL))
             return 0;
     }
     bots->error = "simulate bot weapons";

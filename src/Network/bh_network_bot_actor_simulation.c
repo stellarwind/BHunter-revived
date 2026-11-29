@@ -7,9 +7,161 @@
 #include "../World/Routes/bh_route_curve_length.h"
 #include "../Math/bh_round.h"
 #include "../Math/bh_fp.h"
+#include "../Math/bh_rotation.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+void bh_network_bot_bounce_begin(BHPhysicsState *state, const BHEntity *pose)
+{
+    memset(state, 0, sizeof(*state));
+    for (unsigned int i = 0; i < 3; ++i)
+        for (unsigned int j = 0; j < 3; ++j)
+            state->pose.m[i][j] = bh_vec3_component(pose->basis + j, i);
+    state->pose.m[0][3] = pose->position.x;
+    state->pose.m[1][3] = pose->position.y;
+    state->pose.m[2][3] = pose->position.z;
+    state->last_clear = state->pose;
+    state->velocity = pose->velocity;
+    state->angular_velocity = pose->angular_velocity;
+    state->euler = pose->euler;
+    state->acceleration.y = 9.82f;
+}
+
+/* Nine rays cover a small car hull, including rotation, rather than requiring
+   rendered vehicle models and mesh-pair workspaces on a dedicated server.
+   At most two hull sweeps per malfunction tick; no allocations or effects. */
+static int bounce_sweep(BHWorldSegmentContext *world, BHEntity *self, BHWorldGeometry *room,
+                         const BHMat34 *start, const BHMat34 *end, BHWorldSegmentHit *out)
+{
+    BHWorldHit exclude = {.kind = BH_WORLD_HIT_ACTOR, .object.actor = self};
+    int found = 0;
+    for (unsigned int i = 0; i < 9; ++i)
+    {
+        BHVec3 offset = {0}, a, b;
+        if (i)
+            offset = (BHVec3){((i - 1) & 1) ? .7f : -.7f,
+                              ((i - 1) & 2) ? .5f : -.5f,
+                              ((i - 1) & 4) ? 1.5f : -1.5f};
+        bh_mat34_transform_point(start, &offset, &a);
+        bh_mat34_transform_point(end, &offset, &b);
+        double dx = (double)b.x - a.x, dy = (double)b.y - a.y, dz = (double)b.z - a.z;
+        if (dx * dx + dy * dy + dz * dz < 1e-12)
+            continue;
+        BHWorldSegmentHit hit = {0};
+        BHWorldGeometry *cached = room;
+        int result = bh_world_segment_run(world, &exclude, &cached, &a, &b, 1, &hit);
+        if (result < 0)
+            return -1;
+        if (result && !isfinite(hit.fraction))
+        {
+            /* A ray lying on a collision face can report a coplanar 0/0
+               intersection. Stop at the starting contact instead of feeding
+               NaNs into the slide or contact response. */
+            hit.fraction = 0;
+            hit.point = a;
+        }
+        if (result && (!found || hit.fraction < out->fraction))
+        {
+            *out = hit;
+            found = 1;
+        }
+    }
+    return found;
+}
+
+static void bounce_move(BHMat34 *pose, const BHVec3 *movement, const BHVec3 *angles, float fraction)
+{
+    pose->m[0][3] += movement->x * fraction;
+    pose->m[1][3] += movement->y * fraction;
+    pose->m[2][3] += movement->z * fraction;
+    bh_mat34_rotate_x(angles->x * fraction, pose);
+    bh_mat34_rotate_y(angles->y * fraction, pose);
+    bh_mat34_rotate_z(angles->z * fraction, pose);
+}
+
+/* Player event-2 response, without audio, damage feedback or presentation.
+   Barletta mass/inertia and the original impulse/torque coefficients. */
+static void bounce_contact(BHPhysicsState *state, const BHPhysicsContactPacket *contact)
+{
+    BHVec3 normal, arm = {contact->point.x - state->pose.m[0][3],
+                          contact->point.y - state->pose.m[1][3],
+                          contact->point.z - state->pose.m[2][3]}, local, torque;
+    for (unsigned int i = 0; i < 3; ++i)
+    {
+        bh_vec3_set_component(&normal, i, state->pose.m[0][i] * contact->normal.x +
+            state->pose.m[1][i] * contact->normal.y + state->pose.m[2][i] * contact->normal.z);
+        bh_vec3_set_component(&local, i, state->pose.m[0][i] * arm.x +
+            state->pose.m[1][i] * arm.y + state->pose.m[2][i] * arm.z);
+    }
+    bh_vec3_normalize(&local);
+    bh_vec3_cross(&local, &normal, &torque);
+    const BHVec3 inertia = {1416.666626f, 1666.666626f, 416.666656f};
+    for (unsigned int i = 0; i < 3; ++i)
+    {
+        bh_vec3_set_component(&state->acceleration, i, bh_vec3_component(&state->acceleration, i) -
+            bh_vec3_component(&contact->normal, i) * contact->impulse * 900);
+        bh_vec3_set_component(&state->angular_acceleration, i,
+            bh_vec3_component(&state->angular_acceleration, i) -
+            bh_vec3_component(&torque, i) * contact->impulse * 1000 * 270 / bh_vec3_component(&inertia, i) * .5f);
+        bh_vec3_set_component(&state->angular_velocity, i, bh_vec3_component(&state->angular_velocity, i) * .85f);
+    }
+}
+
+int bh_network_bot_bounce_tick(BHPhysicsState *state, BHWorldSegmentContext *world,
+                               BHEntity *self, BHEntity *pose)
+{
+    const float dt = 1.0f / 30;
+    BHMat34 previous = state->pose, proposed;
+    BHVec3 movement, angles;
+    float margin;
+    if (!world || !bh_physics_prepare(state, dt, 2, &movement, &angles, &margin))
+        return 0;
+    proposed = previous;
+    bounce_move(&proposed, &movement, &angles, 1);
+    BHWorldSegmentHit contact = {0};
+    int hit = bounce_sweep(world, self, pose->world, &previous, &proposed, &contact);
+    if (hit < 0)
+        return 0;
+    state->pose = previous;
+    bounce_move(&state->pose, &movement, &angles, hit ? fmaxf(0, contact.fraction - .001f) : 1);
+    if (hit)
+    {
+        BHSweepHit sweep = {.fraction = contact.fraction, .motion = movement, .surface_present = 1};
+        sweep.surface.normal = contact.normal;
+        sweep.surface.contact.point = contact.point;
+        sweep.surface.flags = contact.material_flags;
+        BHVec3 slide;
+        if (!bh_physics_slide(&movement, &sweep, .9f, &slide))
+            return 0;
+        proposed = state->pose;
+        bounce_move(&proposed, &slide, &(BHVec3){0}, 1);
+        BHWorldSegmentHit slide_hit = {0};
+        int blocked = bounce_sweep(world, self, pose->world, &state->pose, &proposed, &slide_hit);
+        if (blocked < 0)
+            return 0;
+        bounce_move(&state->pose, &slide, &(BHVec3){0}, blocked ? fmaxf(0, slide_hit.fraction - .001f) : 1);
+        BHPhysicsResponse response;
+        if (!bh_physics_contact_response(&sweep, blocked ? slide_hit.fraction : 1, dt, 1000,
+                contact.object.kind == BH_WORLD_HIT_ACTOR ? 1000 : -1, &state->acceleration, &response))
+            return 0;
+        if (response.emit_first)
+            bounce_contact(state, &response.first);
+    }
+    if (!bh_physics_finish(state, &previous, dt, !hit))
+        return 0;
+    pose->position = (BHVec3){state->pose.m[0][3], state->pose.m[1][3], state->pose.m[2][3]};
+    pose->velocity = state->velocity;
+    pose->angular_velocity = state->angular_velocity;
+    pose->euler = state->euler;
+    for (unsigned int i = 0; i < 3; ++i)
+        pose->basis[i] = (BHVec3){state->pose.m[0][i], state->pose.m[1][i], state->pose.m[2][i]};
+    /* The AI brain keeps its private route membership until recovery. */
+    BHWorldGeometry *room = bh_world_locate(world->first, world->world_count, pose->world, &pose->position, 0);
+    if (room)
+        pose->world = room;
+    return 1;
+}
 
 int bh_network_bot_actor_simulation_init(BHNetworkBotActorSimulation *sim,
                                          const BHActorPursuitRouteContext *source, BHEntityPool *pool)

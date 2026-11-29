@@ -10,6 +10,7 @@ typedef struct BHRemoteRender
     BHDrawQueue *queue;
     BHSoundQueue *sound;
     unsigned long models[8], spark_texture, wreck_model, thrust_texture;
+    unsigned long vanos_model, vanos_wreck_model;
     unsigned short tick;
     unsigned long attempted, dropped;
     int error;

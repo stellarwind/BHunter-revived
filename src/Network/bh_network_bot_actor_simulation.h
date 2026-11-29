@@ -1,6 +1,8 @@
 #ifndef BH_NETWORK_BOT_ACTOR_SIMULATION_H
 #define BH_NETWORK_BOT_ACTOR_SIMULATION_H
 #include "../Game/Actors/bh_actor_pursuit_route.h"
+#include "../Physics/bh_physics_response.h"
+#include "../World/bh_world_segment.h"
 
 /* Bot-only decision state. Geometry and the navigation graph are borrowed;
    room list heads are private, keeping AI brains out of collision/render lists.
@@ -21,4 +23,8 @@ void bh_network_bot_actor_simulation_detach(BHNetworkBotActorSimulation *, BHEnt
 /* weapon receives the multiplayer primary type, or BH_NETWORK_BOT_NO_SHOT. */
 int bh_network_bot_actor_simulation_attack(BHNetworkBotActorSimulation *, BHEntity *, unsigned int *weapon);
 int bh_network_bot_actor_simulation_advance(BHNetworkBotActorSimulation *, BHEntity *);
+/* Authoritative malfunction physics; poses use the normal player channel.
+   The lightweight swept hull borrows existing world collision queries. */
+void bh_network_bot_bounce_begin(BHPhysicsState *, const BHEntity *);
+int bh_network_bot_bounce_tick(BHPhysicsState *, BHWorldSegmentContext *, BHEntity *self, BHEntity *pose);
 #endif

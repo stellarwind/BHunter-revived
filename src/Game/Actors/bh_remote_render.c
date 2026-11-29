@@ -132,6 +132,8 @@ int bh_remote_render(BHRemoteRender *render, BHEntity *entity)
     if (!bh_remote_predict_pose(entity, render->tick, &position, &angles))
         return 0;
     model = flags & BH_REMOTE_POSE_WRECK ? render->wreck_model : render->models[slot];
+    if ((flags & BH_REMOTE_POSE_WRECK) && render->vanos_wreck_model && render->models[slot] == render->vanos_model)
+        model = render->vanos_wreck_model;
     if (model || !(flags & BH_REMOTE_POSE_WRECK))
         queued(render, bh_draw_submit_resource(render->queue, 0, model, &position, &angles, 1));
     if (render->thrust_texture && !(flags & BH_REMOTE_POSE_WRECK))
