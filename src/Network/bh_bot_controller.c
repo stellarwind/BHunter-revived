@@ -221,25 +221,27 @@ static void sample_pose(BHMultiplayerBot *bot)
 
 static int resume_route(BHBotController *ai, BHMultiplayerBot *bot)
 {
-    BHWorldGeometry *room = route_room(ai->actors.pursuit.navigation, &bot->pose.position);
+    const BHNavigation *navigation = ai->actors.pursuit.navigation;
+    BHWorldGeometry *room = bot->pose.world;
+    const BHVec3 *position = &bot->pose.position;
+    /* Bounce retains the last room when lookup misses in a gap. */
+    if (!room || !room->navigation.count ||
+        !(room->minimum.x <= position->x && position->x <= room->maximum.x &&
+          room->minimum.y <= position->y && position->y <= room->maximum.y &&
+          room->minimum.z <= position->z && position->z <= room->maximum.z) ||
+        bh_navigation_find(navigation, room) < 0)
+        room = route_room(navigation, &bot->pose.position);
     if (!room)
         return 0;
     BHEntity *brain = bot->brain;
     bh_network_bot_actor_simulation_detach(&ai->actors, brain);
-    BHActorRouteState route;
-    bh_actor_route_read(brain, &route);
-    route.current = route.next = room;
-    route.portal_center = bot->pose.position;
-    for (unsigned int i = 0; i < 4; ++i)
-        route.controls[i] = bot->pose.position;
-    route.phase = route.duration = 1.0f / 30;
-    route.duration_ticks = 1;
-    route.tick = (unsigned short)(bh_actor_route_now(&ai->actors.route) - 1);
-    bh_actor_route_write(brain, &route);
+    brain->actor.current = brain->actor.next = room;
+    brain->actor.route_start = brain->actor.route_first =
+        brain->actor.route_second = brain->actor.route_end = bot->pose.position;
+    /* Attack samples this stationary curve before advance replaces it. */
+    brain->actor.phase = brain->actor.duration = 1.0f / 30;
     brain->world = room;
-    brain->actor.target = NULL;
     brain->actor.forced_pursuit = 0;
-    brain->actor.attack_frame = 0;
     bot->pose.angular_velocity = (BHVec3){0};
     return bh_network_bot_actor_simulation_attach(&ai->actors, brain);
 }
