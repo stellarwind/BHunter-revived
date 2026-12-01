@@ -144,9 +144,11 @@ int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraSta
     bot->shield_frames = 5 * 30;
     bh_world_clamp_point(world, &position);
     brain->world = world;
+    /* Pick once per life; route changes and malfunction recovery retain it. */
+    float speed_scale = 1.0f + (bh_bot_random(random) % 26) * .01f;
     BHActorRouteState route = {.current = world, .next = world, .portal_center = position,
         .phase = 1.0f / 30, .duration = 1.0f / 30, .duration_ticks = 1,
-        .speed = 50, .speed_scale = 1, .u = .5f, .v = .5f, .jitter = .3f,
+        .speed = 50, .speed_scale = speed_scale, .u = .5f, .v = .5f, .jitter = .3f,
         .sound = BH_SOUND_INVALID, .random = bh_bot_random(random),
         .tick = (unsigned short)(bh_actor_route_now(&ai->actors.route) - 1)};
     for (unsigned int i = 0; i < 4; ++i)
@@ -251,6 +253,7 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
     BHMultiplayerBot *bot = ai->slots + slot;
     BHEntity *brain = bot->brain;
     bot->firing = 0;
+    int event = BH_BOT_TICK_NORMAL;
     if (!brain)
         return -1;
     if (bot->death_frames)
@@ -299,6 +302,7 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
             bot->death_frames = 1;
             return BH_BOT_TICK_DIED;
         }
+        event = BH_BOT_TICK_MALFUNCTION;
     }
     else if (bot->malfunction && brain->actor.damage < .5f)
     {
@@ -310,7 +314,7 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
     }
     brain->actor.damage = bot->shield_frames ? 0 : (float)((double)brain->actor.damage * .995);
     if (bot->malfunction)
-        return bh_network_bot_bounce_tick(&bot->bounce, ai->collision, bot->collision_entity, &bot->pose) ? 0 : -1;
+        return bh_network_bot_bounce_tick(&bot->bounce, ai->collision, bot->collision_entity, &bot->pose) ? event : BH_BOT_TICK_ERROR;
     unsigned int target = BH_NETWORK_PLAYERS;
     double nearest = HUGE_VAL;
     for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)

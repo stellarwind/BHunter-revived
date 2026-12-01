@@ -255,8 +255,8 @@ int bh_listen_bots_tick(BHListenBots *bots, BHNetworkRoster roster, void *user)
         int event = bh_bot_tick(&bots->ai, i, targets);
         if (event < 0 || !packets->remote[i])
             return 0;
-        bots->error = "report bot death";
-        if (event == BH_BOT_TICK_DIED && !report_death(bots, bot, tick))
+        bots->error = "report bot malfunction score";
+        if ((event == BH_BOT_TICK_MALFUNCTION || event == BH_BOT_TICK_DIED) && !report_death(bots, bot, tick))
             return 0;
         if (event == BH_BOT_TICK_RESPAWN && !bh_bot_spawn(&bots->ai, i, bots->starts, &bots->random))
             return 0;

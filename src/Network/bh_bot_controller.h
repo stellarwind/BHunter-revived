@@ -48,7 +48,8 @@ typedef enum BHBotTickResult
     BH_BOT_TICK_DIED,
     BH_BOT_TICK_RESPAWN,
     BH_BOT_TICK_WRECK,
-    BH_BOT_TICK_HIDDEN
+    BH_BOT_TICK_HIDDEN,
+    BH_BOT_TICK_MALFUNCTION
 } BHBotTickResult;
 /* One-shot lifecycle events; presentation uses the existing player protocol. */
 int bh_bot_tick(BHBotController *, unsigned int slot, const BHBotCandidate candidates[BH_NETWORK_PLAYERS]);

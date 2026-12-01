@@ -71,10 +71,19 @@ void bh_server_session_roster(unsigned int slot, void *user)
         session->world_roster(slot, session->world);
 }
 
+void bh_server_session_reset_bot_scores(BHServerSession *session)
+{
+    for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
+        if (session->game.players[i].active && session->game.players[i].bot)
+            session->scores[i] = 0;
+    send_scores(session);
+}
+
 void bh_server_session_death(BHServerSession *session, unsigned int victim, unsigned int attacker)
 {
     --session->scores[victim];
-    if (attacker < BH_NETWORK_PLAYERS && session->game.players[attacker].active)
+    if (attacker < BH_NETWORK_PLAYERS && session->game.players[attacker].active &&
+        (!session->game.players[attacker].bot || session->bots_playing))
         ++session->scores[attacker];
     send_scores(session);
 }

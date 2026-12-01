@@ -13,6 +13,7 @@ typedef struct BHServerSession
     BHNetworkRoster bot_roster;
     int (*bot_tick)(void *);
     void *bots;
+    int bots_playing;
     uint16_t tick, scores[BH_NETWORK_PLAYERS];
     float latency[BH_NETWORK_PLAYERS];
     int failed;
@@ -27,5 +28,6 @@ int bh_server_session_tick(BHServerSession *);
 void bh_server_session_close(BHServerSession *);
 void bh_server_session_roster(unsigned int slot, void *session);
 void bh_server_session_death(BHServerSession *, unsigned int victim, unsigned int attacker);
+void bh_server_session_reset_bot_scores(BHServerSession *);
 
 #endif

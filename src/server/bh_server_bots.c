@@ -46,17 +46,46 @@ static void motion_query(BHEntity *entity, void *packet)
     }
 }
 
-static void roster(unsigned int slot, void *user)
+static void clear_player(BHServerBots *owner, unsigned int slot)
 {
-    BHServerBots *owner = user;
     BHEntity *entity = owner->players + slot;
     bh_network_bot_weapon_sim_forget(&owner->weapons, slot, entity);
     memset(entity, 0, sizeof(*entity));
     entity->query = motion_query;
     entity->remote.slot = (short)slot;
+}
+
+/* A valid gameplay pose confirms the client has finished loading the world. */
+static int has_ready_human(const BHServerBots *owner)
+{
+    for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
+    {
+        const BHNetworkPlayer *player = owner->session->game.players + i;
+        if (player->active && !player->bot && owner->players[i].remote.newest.world)
+            return 1;
+    }
+    return 0;
+}
+
+static void roster(unsigned int slot, void *user)
+{
+    BHServerBots *owner = user;
+    clear_player(owner, slot);
     if (!owner->session->game.players[slot].bot || !owner->session->game.players[slot].active)
         bh_bot_remove(&owner->ai, slot);
-
+    if (owner->session->bots_playing && !has_ready_human(owner))
+    {
+        owner->session->bots_playing = 0;
+        for (unsigned long i = 0; i < owner->world.wire.node_count; ++i)
+            owner->world.rooms[i].actors = NULL;
+        for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
+            if (owner->session->game.players[i].bot)
+            {
+                clear_player(owner, i);
+                bh_bot_remove(&owner->ai, i);
+            }
+        bh_server_session_reset_bot_scores(owner->session);
+    }
 }
 
 static void message(void *packet, unsigned long size, void *user)
@@ -194,13 +223,17 @@ static int step(void *user)
             bh_bot_name(game, &owner->seed, player->name);
             player->id = i + 1;
             player->car = (unsigned char)(bh_bot_random(&owner->seed) % BH_NETWORK_CARS);
-            if (!spawn(owner, i))
-                return 0;
             player->active = player->bot = 1;
             bh_server_session_roster(i, owner->session);
             ++count;
         }
     }
+    if (!has_ready_human(owner))
+        return 1;
+    owner->session->bots_playing = 1;
+    for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
+        if (game->players[i].active && game->players[i].bot && !owner->ai.slots[i].ship && !spawn(owner, i))
+            return 0;
     BHBotCandidate targets[BH_NETWORK_PLAYERS] = {0};
     for (unsigned int i = 0; i < BH_NETWORK_PLAYERS; ++i)
     {
@@ -236,7 +269,7 @@ static int step(void *user)
                     i, owner->ai.actors.route.error, owner->ai.actors.attack_error);
             return 0;
         }
-        if (event == BH_BOT_TICK_DIED)
+        if (event == BH_BOT_TICK_MALFUNCTION || event == BH_BOT_TICK_DIED)
         {
             bh_server_session_death(owner->session, i, bot->killer == i ? BH_NETWORK_PLAYERS : bot->killer);
         }
