@@ -52,6 +52,7 @@ def main():
                 "src/server/bh_server_bots.c", "src/server/bh_server_bot_world.c",
                 "src/Network/bh_network_game.c", "src/Network/bh_network_world.c", "src/Network/bh_network_world_load.c",
                 "src/Network/bh_network_codec.c", "src/Assets/bh_level_records.c", "src/Assets/bh_vfile.c",
+                "src/Game/Scripts/bh_script_args.c",
                 "src/Math/bh_fp.c", "src/Math/bh_math.c", "src/Math/bh_position.c", "src/Math/bh_rotation.c",
                 "src/Math/bh_round.c", "src/Camera/bh_axis_snap.c", "src/Camera/bh_camera_curve.c",
                 "src/Game/Actors/bh_actor_pursuit_route.c", "src/Game/Actors/bh_actor_route.c",

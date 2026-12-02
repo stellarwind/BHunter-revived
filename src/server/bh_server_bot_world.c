@@ -1,11 +1,18 @@
 #include "bh_server_bot_world.h"
 #include "../Physics/bh_collision_model.h"
+#include "../Game/Scripts/bh_script_args.h"
+#include "../Math/bh_round.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { BLOCK_LIMIT = 600, BLOCK_VARIABLES = 8 };
+
+typedef struct BHServerBotBlocker
+{
+    int values[2], selectors[2];
+} BHServerBotBlocker;
 
 struct BHServerBotModel
 {
@@ -14,10 +21,12 @@ struct BHServerBotModel
     BHCollisionModel collision;
     BHSegmentQuery segment;
     char variables[BLOCK_VARIABLES][32];
-    int values[BLOCK_VARIABLES];
+    short values[BLOCK_VARIABLES];
     char locations[BLOCK_VARIABLES][32];
     unsigned int location_count;
     unsigned long room_flags_set, room_flags_clear;
+    BHServerBotBlocker blockers[BLOCK_VARIABLES];
+    unsigned int blocker_count;
 };
 
 static int load_model(BHServerBotModel *block)
@@ -67,8 +76,30 @@ static int load_model(BHServerBotModel *block)
                 flags |= flag;
             else if (!_stricmp(keyword, "define") && variables < BLOCK_VARIABLES)
             {
-                sscanf(line, "%*s %31s %d", block->variables[variables], block->values + variables);
+                int value = 0;
+                sscanf(line, "%*s %31s %d", block->variables[variables], &value);
+                block->values[variables] = (short)value;
                 ++variables;
+            }
+            else if (!_stricmp(keyword, "blocker"))
+            {
+                if (block->blocker_count == BLOCK_VARIABLES)
+                {
+                    bh_vfile_close(file);
+                    return 0;
+                }
+                BHServerBotBlocker *blocker = block->blockers + block->blocker_count++;
+                BHScriptArgs definition = {.model_name = block->name, .used_mask = (1UL << variables) - 1,
+                                           .values = block->values, .names = block->variables};
+                char *cursor = line;
+                while (*cursor && isspace((unsigned char)*cursor))
+                    ++cursor;
+                while (*cursor && !isspace((unsigned char)*cursor))
+                    ++cursor;
+                while (*cursor && isspace((unsigned char)*cursor))
+                    ++cursor;
+                for (unsigned int i = 0; i < 2; ++i)
+                    cursor = bh_script_arg_int(cursor, &definition, blocker->values + i, blocker->selectors + i);
             }
             else if (!_stricmp(keyword, "location") && block->location_count < BLOCK_VARIABLES)
                 strcpy(block->locations[block->location_count++], arg);
@@ -97,6 +128,90 @@ static void set_room_flags(BHServerBotWorld *world, const BHLevelRecords *record
             BHWorldGeometry *placement = world->worlds + --at;
             BHWorldGeometry *room = placement->owner ? placement->owner : placement;
             room->query_flags = (room->query_flags & ~model->room_flags_clear) | model->room_flags_set;
+        }
+}
+
+static float blocker_stored(double value)
+{
+    float result;
+    bh_round_float(&result, value);
+    return result;
+}
+
+/* Script VM opcode 23 changes the route aperture, not the physical portal or
+   its visibility/collision overlap. Keep the client's axis mapping and spills. */
+static void blocker_extent(BHPortal *portal, const BHVec3 *point, float width, float height)
+{
+    float u, v, w, hu, hv;
+    switch (portal->direction)
+    {
+    case 0:
+    case 4:
+        u = point->y; v = point->z; w = point->x; hu = height; hv = width;
+        break;
+    case 1:
+    case 5:
+        u = point->x; v = point->z; w = point->y; hu = width; hv = height;
+        break;
+    case 2:
+    case 6:
+        u = point->x; v = point->y; w = point->z; hu = width; hv = height;
+        break;
+    default:
+        return;
+    }
+    if (portal->overlap[0] <= u && u <= portal->overlap[1] && portal->overlap[2] <= v && v <= portal->overlap[3] &&
+        (double)portal->plane - .5 <= w && w <= (double)portal->plane + .5)
+    {
+        portal->scratch[0] = blocker_stored((double)u - hu);
+        portal->scratch[1] = blocker_stored((double)u + hu);
+        portal->scratch[2] = blocker_stored((double)v - hv);
+        portal->scratch[3] = blocker_stored((double)v + hv);
+    }
+}
+
+static void set_blockers(BHServerBotWorld *world, const BHLevelRecords *records, BHServerBotModel **bindings,
+                         unsigned int count)
+{
+    unsigned int at = count;
+    /* Initial client script timers execute in reverse placement order. Blocker
+       arguments use each placement's final overrides, not shared model values. */
+    for (uint32_t i = records->placement_count; i-- > 0;)
+        if (bindings[i])
+        {
+            const BHServerBotModel *model = bindings[i];
+            BHWorldGeometry *placement = world->worlds + --at;
+            BHWorldGeometry *room = placement->owner ? placement->owner : placement;
+            const BHLevelPlacementOverride *override = NULL;
+            if (!model->blocker_count)
+                continue;
+            for (uint32_t j = records->override_count; j-- > 0;)
+                if (records->overrides[j].placement == i)
+                {
+                    override = records->overrides + j;
+                    break;
+                }
+            for (unsigned int j = 0; j < model->blocker_count; ++j)
+            {
+                const BHServerBotBlocker *blocker = model->blockers + j;
+                int width = blocker->values[0], height = blocker->values[1];
+                if (override && blocker->selectors[0] >= 0)
+                    width = override->values[blocker->selectors[0]];
+                if (override && blocker->selectors[1] >= 0)
+                    height = override->values[blocker->selectors[1]];
+                float half_width = blocker_stored(width * .5), half_height = blocker_stored(height * .5);
+                for (unsigned int k = 0; k < room->navigation.count; ++k)
+                {
+                    BHPortal *portal = room->navigation.portals + k;
+                    if (!portal->neighbor)
+                        continue;
+                    blocker_extent(portal, &placement->position, half_width, half_height);
+                    BHPortalNode *neighbor = portal->neighbor;
+                    for (unsigned int n = 0; n < neighbor->count; ++n)
+                        if (neighbor->portals[n].neighbor)
+                            blocker_extent(neighbor->portals + n, &placement->position, half_width, half_height);
+                }
+            }
         }
 }
 
@@ -225,6 +340,7 @@ int bh_server_bot_world_load(BHServerBotWorld *world, const BHLevelRecords *reco
     for (unsigned int i = 0; i < count; ++i)
         if (!bh_portals_match(&world->worlds[i].navigation, count))
             goto done;
+    set_blockers(world, records, bindings, count);
     if (!bh_navigation_init(&world->graph, NULL))
         goto done;
     cache = custom ? bh_vfile_open_level("level.pth") : bh_vfile_open("test.pth", "rb");
