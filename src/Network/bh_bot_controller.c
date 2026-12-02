@@ -11,6 +11,7 @@
 enum { DEATH_WRECK_FRAME = 75, DEATH_HIDE_FRAME = 95, DEATH_RESPAWN_FRAME = 200 };
 static const float ROUTE_TURN_STEP = BH_PI_F / 30; /* 180 degrees/second. */
 static const double ROUTE_ALIGNMENT_DOT = .8660254037844386; /* cos(pi / 6): within 30 degrees. */
+static const double ROUTE_CRUISE_DOT = .984807753012208; /* cos(pi / 18): full speed within 10 degrees. */
 
 uint32_t bh_bot_random(uint32_t *seed)
 {
@@ -297,7 +298,29 @@ static void sample_pose(BHMultiplayerBot *bot)
     double dot = ((double)bot->pose.basis[2].x * direction.x +
                   (double)bot->pose.basis[2].y * direction.y) +
                   (double)bot->pose.basis[2].z * direction.z;
-    if (!(length > 1e-6 && dot < ROUTE_ALIGNMENT_DOT * length))
+    /* Ease down before the alignment limit instead of alternating full-speed
+       ticks with stationary turns on tight bends. Advance curve time itself
+       so reduced speed stays on the route and never builds up catch-up time. */
+    if (length > 1e-6 && dot < ROUTE_CRUISE_DOT * length)
+    {
+        double alignment = dot / length;
+        double blend = fmin(1, fmax(0, (alignment - ROUTE_ALIGNMENT_DOT) /
+                                       (ROUTE_CRUISE_DOT - ROUTE_ALIGNMENT_DOT)));
+        blend = blend * blend * (3 - 2 * blend);
+        next_phase = route->phase + (next_phase - route->phase) * blend;
+        bh_camera_curve(next_phase / route->duration, &next, &route->route_start, &route->route_first,
+                        &route->route_second, &route->route_end);
+        direction = (BHVec3){next.x - bot->pose.position.x, next.y - bot->pose.position.y,
+                            next.z - bot->pose.position.z};
+        length = sqrt(((double)direction.x * direction.x + (double)direction.z * direction.z) +
+                      (double)direction.y * direction.y);
+        dot = ((double)bot->pose.basis[2].x * direction.x +
+               (double)bot->pose.basis[2].y * direction.y) +
+               (double)bot->pose.basis[2].z * direction.z;
+    }
+    /* Pursuit can reshape the curve at the current phase. A held turn must
+       retain the actual pose rather than snap to that newly sampled point. */
+    if (next_phase > route->phase && !(length > 1e-6 && dot < ROUTE_ALIGNMENT_DOT * length))
     {
         route->phase = next_phase;
         bot->pose.velocity = (BHVec3){direction.x * 30, direction.y * 30, direction.z * 30};
