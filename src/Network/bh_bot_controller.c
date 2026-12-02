@@ -9,6 +9,8 @@
 
 /* Same 30 Hz death stages as bh_player_tick; bot ownership stays here. */
 enum { DEATH_WRECK_FRAME = 75, DEATH_HIDE_FRAME = 95, DEATH_RESPAWN_FRAME = 200 };
+static const float ROUTE_TURN_STEP = BH_PI_F / 30; /* 180 degrees/second. */
+static const double ROUTE_ALIGNMENT_DOT = .8660254037844386; /* cos(pi / 6): within 30 degrees. */
 
 uint32_t bh_bot_random(uint32_t *seed)
 {
@@ -198,26 +200,56 @@ int bh_bot_hurt(BHMultiplayerBot *bot, float severity, unsigned int attacker)
     return 1;
 }
 
+/* At 30 Hz, share a six-degree turn budget across yaw, pitch and roll.
+   Lerp wrapped differences so crossing +/-pi never takes the long way. */
+static void turn_pose(BHMultiplayerBot *bot, const BHVec3 *desired)
+{
+    BHVec3 delta = {remainderf(desired->x - bot->pose.euler.x, 2 * BH_PI_F),
+                    remainderf(desired->y - bot->pose.euler.y, 2 * BH_PI_F),
+                    remainderf(desired->z - bot->pose.euler.z, 2 * BH_PI_F)};
+    float distance = fabsf(delta.x) + fabsf(delta.y) + fabsf(delta.z);
+    float blend = distance > ROUTE_TURN_STEP ? ROUTE_TURN_STEP / distance : 1;
+    bot->pose.euler.x = remainderf(bot->pose.euler.x + delta.x * blend, 2 * BH_PI_F);
+    bot->pose.euler.y = remainderf(bot->pose.euler.y + delta.y * blend, 2 * BH_PI_F);
+    bot->pose.euler.z = remainderf(bot->pose.euler.z + delta.z * blend, 2 * BH_PI_F);
+    BHMat34 matrix = {.m = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    bh_mat34_rotate_y(bot->pose.euler.x, &matrix);
+    bh_mat34_rotate_x(bot->pose.euler.y, &matrix);
+    bh_mat34_rotate_z(bot->pose.euler.z, &matrix);
+    for (unsigned int i = 0; i < 3; ++i)
+        bot->pose.basis[i] = (BHVec3){matrix.m[0][i], matrix.m[1][i], matrix.m[2][i]};
+}
+
 static void sample_pose(BHMultiplayerBot *bot)
 {
     BHActorFields *route = &bot->brain->actor;
     BHVec3 next;
-    float phase = route->phase / route->duration;
-    bh_camera_curve(phase, &bot->pose.position, &route->route_start, &route->route_first,
-                    &route->route_second, &route->route_end);
-    bh_camera_curve(phase + 1.0f / 30, &next, &route->route_start, &route->route_first,
+    float next_phase = fminf(route->phase + 1.0f / 30, route->duration);
+    bh_camera_curve(next_phase / route->duration, &next, &route->route_start, &route->route_first,
                     &route->route_second, &route->route_end);
     BHVec3 direction = {next.x - bot->pose.position.x, next.y - bot->pose.position.y,
                         next.z - bot->pose.position.z};
-    float velocity_scale = 30 / route->duration;
-    bot->pose.velocity = (BHVec3){direction.x * velocity_scale, direction.y * velocity_scale, direction.z * velocity_scale};
-    bot->pose.euler = (BHVec3){atan2f(direction.x, direction.z),
-        -atan2f(direction.y, sqrtf(direction.x * direction.x + direction.z * direction.z)), 0};
-    BHMat34 matrix = {.m = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
-    bh_mat34_rotate_y(bot->pose.euler.x, &matrix);
-    bh_mat34_rotate_x(bot->pose.euler.y, &matrix);
-    for (unsigned int i = 0; i < 3; ++i)
-        bot->pose.basis[i] = (BHVec3){matrix.m[0][i], matrix.m[1][i], matrix.m[2][i]};
+    double horizontal = (double)direction.x * direction.x + (double)direction.z * direction.z;
+    double length = sqrt(horizontal + (double)direction.y * direction.y);
+    BHVec3 desired = {bot->pose.euler.x, bot->pose.euler.y, 0};
+    if (length > 1e-6)
+    {
+        if (horizontal > 1e-12)
+            desired.x = atan2f(direction.x, direction.z);
+        desired.y = -atan2(direction.y, sqrt(horizontal));
+    }
+    turn_pose(bot, &desired);
+    bot->pose.velocity = (BHVec3){0};
+    /* Within 30 degrees of the actual next movement. Keep both position and
+       curve time frozen while turning, including the first recovery segment. */
+    double dot = ((double)bot->pose.basis[2].x * direction.x +
+                  (double)bot->pose.basis[2].y * direction.y) +
+                  (double)bot->pose.basis[2].z * direction.z;
+    if (length > 1e-6 && dot < ROUTE_ALIGNMENT_DOT * length)
+        return;
+    route->phase = next_phase;
+    bot->pose.velocity = (BHVec3){direction.x * 30, direction.y * 30, direction.z * 30};
+    bot->pose.position = next;
     bot->pose.world = bot->brain->world;
 }
 
@@ -244,7 +276,7 @@ static int resume_route(BHBotController *ai, BHMultiplayerBot *bot)
     brain->actor.phase = brain->actor.duration = 1.0f / 30;
     brain->world = room;
     brain->actor.forced_pursuit = 0;
-    bot->pose.angular_velocity = (BHVec3){0};
+    bot->pose.velocity = bot->pose.angular_velocity = (BHVec3){0};
     return bh_network_bot_actor_simulation_attach(&ai->actors, brain);
 }
 
@@ -351,7 +383,6 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
         if (weapon != BH_NETWORK_BOT_NO_SHOT)
             record_shot(bot, weapon);
     }
-    brain->actor.phase += 1.0 / 30;
     if (brain->actor.phase >= brain->actor.duration)
     {
         float remaining = brain->actor.phase - brain->actor.duration;

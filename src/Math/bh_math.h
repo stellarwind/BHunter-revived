@@ -2,6 +2,8 @@
 #define BH_MATH_H
 #include <string.h>
 
+#define BH_PI_F 3.14159265358979323846f
+
 /* Recovered binary layouts. Names are ours; original source names are unknown. */
 /* Current admitted source profile: x87 PC53/nearest, all exceptions masked;
    see bh_fp.h for explicit integration-boundary control support.
