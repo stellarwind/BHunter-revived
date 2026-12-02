@@ -17,6 +17,7 @@ struct BHServerBotModel
     int values[BLOCK_VARIABLES];
     char locations[BLOCK_VARIABLES][32];
     unsigned int location_count;
+    unsigned long room_flags_set, room_flags_clear;
 };
 
 static int load_model(BHServerBotModel *block)
@@ -47,9 +48,20 @@ static int load_model(BHServerBotModel *block)
             grid = strtol(arg, NULL, 10);
         else if (fields == 2 && !depth)
         {
-            unsigned long flag = !_stricmp(keyword, "collision") ? 2 : !_stricmp(keyword, "blockturn") ? 8 :
-                                 !_stricmp(keyword, "blockvips") ? 16 : !_stricmp(keyword, "blockprey") ? 32 : 0;
-            if (flag && !_stricmp(arg, "off"))
+            unsigned long room_flag = !_stricmp(keyword, "blockturn") ? 8 :
+                                      !_stricmp(keyword, "blockvips") ? 16 : !_stricmp(keyword, "blockprey") ? 32 : 0;
+            unsigned long flag = !_stricmp(keyword, "collision") ? 2 : 0;
+            if (room_flag && !_stricmp(arg, "off"))
+            {
+                block->room_flags_set &= ~room_flag;
+                block->room_flags_clear |= room_flag;
+            }
+            else if (room_flag && !_stricmp(arg, "on"))
+            {
+                block->room_flags_set |= room_flag;
+                block->room_flags_clear &= ~room_flag;
+            }
+            else if (flag && !_stricmp(arg, "off"))
                 flags &= ~flag;
             else if (flag && !_stricmp(arg, "on"))
                 flags |= flag;
@@ -68,6 +80,24 @@ static int load_model(BHServerBotModel *block)
            bh_collision_model_load(&block->collision, block->name, "bsp\\", BH_BSP_PREFIX_FIRST) &&
            bh_geometry_model_init(&block->model, &block->collision.geometry, grid, flags) &&
            bh_segment_query_init(&block->segment, &block->collision.geometry);
+}
+
+static void set_room_flags(BHServerBotWorld *world, const BHLevelRecords *records, BHServerBotModel **bindings,
+                           unsigned int count)
+{
+    unsigned int at = count;
+    /* Script opcode 16 changes the owning room, falling back to the placement
+       itself. Owners exist only after geometry construction. Apply initial
+       placement scripts in reverse order, matching the client's initial timers
+       (each newly created timer is inserted at the entity list head). */
+    for (uint32_t i = records->placement_count; i-- > 0;)
+        if (bindings[i])
+        {
+            const BHServerBotModel *model = bindings[i];
+            BHWorldGeometry *placement = world->worlds + --at;
+            BHWorldGeometry *room = placement->owner ? placement->owner : placement;
+            room->query_flags = (room->query_flags & ~model->room_flags_clear) | model->room_flags_set;
+        }
 }
 
 static void set_starts(BHServerBotWorld *world, const BHLevelRecords *records, BHServerBotModel **bindings)
@@ -191,6 +221,7 @@ int bh_server_bot_world_load(BHServerBotWorld *world, const BHLevelRecords *reco
     for (unsigned int i = 0; i < count; ++i)
         if (!bh_world_geometry_build(world->worlds + i, count))
             goto done;
+    set_room_flags(world, records, bindings, count);
     for (unsigned int i = 0; i < count; ++i)
         if (!bh_portals_match(&world->worlds[i].navigation, count))
             goto done;

@@ -1,0 +1,16 @@
+[Unit]
+Description=BHunter daily map rotation at midnight UTC
+Wants=bhunter.service
+After=network.target bhunter.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/bhunter-map-rotation
+Restart=on-failure
+RestartSec=10
+Environment=TZ=UTC
+StateDirectory=bhunter-map-rotation
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target
