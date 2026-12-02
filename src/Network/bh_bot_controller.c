@@ -220,8 +220,60 @@ static void turn_pose(BHMultiplayerBot *bot, const BHVec3 *desired)
         bot->pose.basis[i] = (BHVec3){matrix.m[0][i], matrix.m[1][i], matrix.m[2][i]};
 }
 
+static float project_motion(const BHVec3 *axis, const BHVec3 *motion)
+{
+    return axis->x * motion->x + axis->y * motion->y + axis->z * motion->z;
+}
+
+static float thrust_channel(float value)
+{
+    return fminf(fmaxf(value, 0), 2);
+}
+
+static void motion_propulsion(BHEntity *pose, const BHVec3 *previous_velocity, const BHVec3 previous_basis[3])
+{
+    /* Visual force demand: one unit per 50 units/second of cruise velocity
+       or 100 units/second squared of acceleration (30 Hz velocity delta).
+       Rotate the combined demand into ship space. */
+    BHVec3 demand = {
+        pose->velocity.x / 50 + (pose->velocity.x - previous_velocity->x) * 30 / 100,
+        pose->velocity.y / 50 + (pose->velocity.y - previous_velocity->y) * 30 / 100,
+        pose->velocity.z / 50 + (pose->velocity.z - previous_velocity->z) * 30 / 100};
+    BHVec3 force = {project_motion(pose->basis, &demand), project_motion(pose->basis + 1, &demand),
+                    project_motion(pose->basis + 2, &demand)};
+    /* Sum old-axis cross new-axis to recover the small world-space turn;
+       15 is the 30 Hz tick rate divided by the two contributing axes.
+       This also works across Euler wrap and while route movement is held. */
+    BHVec3 rotation = {0};
+    for (unsigned int i = 0; i < 3; ++i)
+    {
+        BHVec3 cross;
+        bh_vec3_cross(previous_basis + i, pose->basis + i, &cross);
+        rotation.x += cross.x * 15;
+        rotation.y += cross.y * 15;
+        rotation.z += cross.z * 15;
+    }
+    BHVec3 turn = {project_motion(pose->basis, &rotation), project_motion(pose->basis + 1, &rotation),
+                   project_motion(pose->basis + 2, &rotation)};
+    memset(pose->player.propulsion.channels, 0, sizeof(pose->player.propulsion.channels));
+    for (unsigned int i = 0; i < BH_PLAYER_NOZZLE_COUNT; ++i)
+    {
+        /* Existing nozzle order: front right/left, rear left/right. Exhaust
+           points outward in X/Z and down in Y (twice the channel length).
+           Add turn cross lever-arm, then emit opposite the requested force. */
+        float side = i == 0 || i == 3 ? 1 : -1;
+        float end = i < 2 ? 1 : -1;
+        BHVec3 *nozzle = pose->player.propulsion.thrust.nozzles + i;
+        nozzle->x = thrust_channel(-side * (force.x + turn.y * end));
+        nozzle->y = thrust_channel(-(force.y + turn.z * side - turn.x * end) * .5f);
+        nozzle->z = thrust_channel(-end * (force.z - turn.y * side));
+    }
+}
+
 static void sample_pose(BHMultiplayerBot *bot)
 {
+    BHVec3 previous_velocity = bot->pose.velocity, previous_basis[3];
+    memcpy(previous_basis, bot->pose.basis, sizeof(previous_basis));
     BHActorFields *route = &bot->brain->actor;
     BHVec3 next;
     float next_phase = fminf(route->phase + 1.0f / 30, route->duration);
@@ -245,12 +297,14 @@ static void sample_pose(BHMultiplayerBot *bot)
     double dot = ((double)bot->pose.basis[2].x * direction.x +
                   (double)bot->pose.basis[2].y * direction.y) +
                   (double)bot->pose.basis[2].z * direction.z;
-    if (length > 1e-6 && dot < ROUTE_ALIGNMENT_DOT * length)
-        return;
-    route->phase = next_phase;
-    bot->pose.velocity = (BHVec3){direction.x * 30, direction.y * 30, direction.z * 30};
-    bot->pose.position = next;
-    bot->pose.world = bot->brain->world;
+    if (!(length > 1e-6 && dot < ROUTE_ALIGNMENT_DOT * length))
+    {
+        route->phase = next_phase;
+        bot->pose.velocity = (BHVec3){direction.x * 30, direction.y * 30, direction.z * 30};
+        bot->pose.position = next;
+        bot->pose.world = bot->brain->world;
+    }
+    motion_propulsion(&bot->pose, &previous_velocity, previous_basis);
 }
 
 static int resume_route(BHBotController *ai, BHMultiplayerBot *bot)
@@ -288,6 +342,8 @@ int bh_bot_tick(BHBotController *ai, unsigned int slot, const BHBotCandidate can
     int event = BH_BOT_TICK_NORMAL;
     if (!brain)
         return -1;
+    /* Disabled bots drift under bounce physics rather than engine power. */
+    memset(bot->pose.player.propulsion.channels, 0, sizeof(bot->pose.player.propulsion.channels));
     if (bot->death_frames)
     {
         ++bot->death_frames;

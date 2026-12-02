@@ -11,5 +11,6 @@ enum
 };
 
 extern const BHVec3 bh_player_nozzles[BH_PLAYER_NOZZLE_COUNT];
+extern const BHVec3 bh_player_vanos_nozzles[BH_PLAYER_NOZZLE_COUNT];
 
 #endif

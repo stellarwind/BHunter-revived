@@ -13,7 +13,8 @@ static int publish_pose(BHListenBots *bots, BHMultiplayerBot *bot, unsigned shor
     BHPacketWriter writer;
     return index >= 0 && bh_packet_begin(&writer, packet, sizeof(packet), 4, tick) &&
            bh_packet_write_player_pose(&writer, (unsigned short)bot->slot, ship->world, (unsigned short)index,
-                                       &ship->position, &ship->euler, flags, NULL) &&
+                                       &ship->position, &ship->euler, flags,
+                                       flags & (BH_REMOTE_POSE_WRECK | BH_REMOTE_POSE_HIDDEN) ? NULL : ship->player.propulsion.channels + 1) &&
            bh_packet_finish(&writer, &size) &&
            (!send || bh_network_send_bot(packets->network, bot->slot, packet, size) == 0) &&
            bh_remote_host_message(bots->messages, packet, size, sizeof(packet));

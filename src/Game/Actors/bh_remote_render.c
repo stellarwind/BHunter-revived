@@ -72,13 +72,16 @@ static void draw_propulsion(BHRemoteRender *render, const BHEntity *entity, cons
                             const BHVec3 *angles)
 {
     const unsigned char *channels = entity->remote.propulsion;
+    const BHVec3 *nozzles = render->vanos_model &&
+        render->models[(unsigned short)entity->remote.slot] == render->vanos_model ?
+        bh_player_vanos_nozzles : bh_player_nozzles;
     BHMat34 pose = {{{1, 0, 0, position->x}, {0, 1, 0, position->y}, {0, 0, 1, position->z}}};
     bh_mat34_rotate_y(angles->x, &pose);
     bh_mat34_rotate_x(angles->y, &pose);
     bh_mat34_rotate_z(angles->z, &pose);
     for (unsigned long i = 0; i < BH_PLAYER_NOZZLE_COUNT; ++i, channels += 3)
     {
-        const BHVec3 *base = bh_player_nozzles + i;
+        const BHVec3 *base = nozzles + i;
         float x = (float)channels[0] / BH_PROPULSION_WIRE_SCALE;
         float y = 2.0f * channels[1] / BH_PROPULSION_WIRE_SCALE;
         float z = (float)channels[2] / BH_PROPULSION_WIRE_SCALE;

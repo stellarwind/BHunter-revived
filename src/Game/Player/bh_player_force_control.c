@@ -41,30 +41,44 @@ static void point(const BHPhysicsState *physics, double x, double y, double z, i
         bh_round_float(((float *)out) + k, sum + physics->pose.m[k][3]);
     }
 }
-static void nozzle_base(const BHPhysicsState *physics, float x, float z, int variant, BHVec3 *out)
+static void nozzle_world_position(const BHPhysicsState *physics, float x, float y, float z, int variant, BHVec3 *out)
 {
-    unsigned long k;
-    double sum;
-    for (k = 0; k < 3; ++k)
+    /* Each matrix row projects the local nozzle onto one world axis.
+       Keep the controller-specific sum order: reassociation can change the
+       rounded endpoint even though these expressions are algebraically equal. */
+    for (unsigned int world_axis = 0; world_axis < 3; ++world_axis)
     {
-        if (variant == 1)
-            sum = k == 2 ? ((double)physics->pose.m[k][1] * .3f - (double)physics->pose.m[k][2] * -z) -
-                               (double)physics->pose.m[k][0] * -x
-                         : ((double)physics->pose.m[k][2] * z - (double)physics->pose.m[k][0] * -x) -
-                               (double)physics->pose.m[k][1] * -.3f;
-        else if (k == 1)
-            sum = ((double)physics->pose.m[k][2] * z - (double)physics->pose.m[k][1] * -.3f) -
-                  (double)physics->pose.m[k][0] * -x;
-        else if (variant == 3)
-            sum = ((double)physics->pose.m[k][0] * x - (double)physics->pose.m[k][2] * -z) -
-                  (double)physics->pose.m[k][1] * -.3f;
-        else if (k == 0)
-            sum = ((double)physics->pose.m[k][1] * .3f - (double)physics->pose.m[k][0] * -x) -
-                  (double)physics->pose.m[k][2] * -z;
-        else
-            sum = ((double)physics->pose.m[k][0] * x - (double)physics->pose.m[k][1] * -.3f) -
-                  (double)physics->pose.m[k][2] * -z;
-        bh_round_float(((float *)out) + k, sum + physics->pose.m[k][3]);
+        const float *row = physics->pose.m[world_axis];
+        double sum;
+        switch (world_axis)
+        {
+        case 0: /* World X. */
+            if (variant == 1)
+                sum = ((double)row[2] * z - (double)row[0] * -x) - (double)row[1] * -y;
+            else if (variant == 3)
+                sum = ((double)row[0] * x - (double)row[2] * -z) - (double)row[1] * -y;
+            else
+                sum = ((double)row[1] * y - (double)row[0] * -x) - (double)row[2] * -z;
+            break;
+        case 1: /* World Y. */
+            if (variant == 1)
+                sum = ((double)row[2] * z - (double)row[0] * -x) - (double)row[1] * -y;
+            else
+                sum = ((double)row[2] * z - (double)row[1] * -y) - (double)row[0] * -x;
+            break;
+        case 2: /* World Z. */
+            if (variant == 1)
+                sum = ((double)row[1] * y - (double)row[2] * -z) - (double)row[0] * -x;
+            else if (variant == 3)
+                sum = ((double)row[0] * x - (double)row[2] * -z) - (double)row[1] * -y;
+            else
+                sum = ((double)row[0] * x - (double)row[1] * -y) - (double)row[2] * -z;
+            break;
+        }
+        /* Translation is added after rotation, then stored as binary32. */
+        float component;
+        bh_round_float(&component, sum + row[3]);
+        bh_vec3_set_component(out, world_axis, component);
     }
 }
 static int validate(BHPlayerForceControl *control)
@@ -157,8 +171,11 @@ static int solve(BHPlayerForceControl *control, float channels[15], BHVec3 *torq
 }
 const BHVec3 bh_player_nozzles[BH_PLAYER_NOZZLE_COUNT] = {
     {.5f, .3f, 1.5f}, {-.5f, .3f, 1.5f}, {-.7f, .3f, -1.2f}, {.7f, .3f, -1.2f}};
+/* Vanos's underside at these X/Z positions is Y ~= 1.0305 (positive is down). */
+const BHVec3 bh_player_vanos_nozzles[BH_PLAYER_NOZZLE_COUNT] = {
+    {.5f, 1.1f, 1.5f}, {-.5f, 1.1f, 1.5f}, {-.7f, 1.1f, -1.2f}, {.7f, 1.1f, -1.2f}};
 
-static void visual(BHPlayerForceControl *control, float channels[15], const float previous[15], int variant)
+static void visual(BHPlayerForceControl *control, float channels[15], const float previous[15], int variant, int vanos)
 {
     BHEntity *entity = control->body->entity;
     BHPhysicsState *physics = control->body->physics;
@@ -166,6 +183,7 @@ static void visual(BHPlayerForceControl *control, float channels[15], const floa
     float total = 0;
     double x, y, z, smoothed;
     BHVec3 output;
+    const BHVec3 *nozzles = vanos ? bh_player_vanos_nozzles : bh_player_nozzles;
     for (i = 0; i < 15; ++i)
     {
         /* Original FST publishes the channel without popping its retained
@@ -179,14 +197,14 @@ static void visual(BHPlayerForceControl *control, float channels[15], const floa
     for (i = 0; i < BH_PLAYER_NOZZLE_COUNT; ++i)
     {
         /* Each controller retains its own original projection sum order. */
-        nozzle_base(physics, bh_player_nozzles[i].x, bh_player_nozzles[i].z, variant, &output);
+        nozzle_world_position(physics, nozzles[i].x, nozzles[i].y, nozzles[i].z, variant, &output);
         entity->player.nozzle_trail[i].from = output;
         j = 1 + i * 3;
         x = i == 0   ? (double)channels[j] - (-.5)
             : i == 1 ? -.5 - (double)channels[j]
             : i == 2 ? -.7 - (double)channels[j]
                      : (double)channels[j] - (-.7);
-        y = .3 - (double)channels[j + 1] * -2.0f;
+        y = (vanos ? 1.1 : .3) - (double)channels[j + 1] * -2.0f;
         z = i < 2 ? (double)channels[j + 2] - (-1.5) : -1.2 - (double)channels[j + 2];
         if (i == 1)
         {
@@ -198,7 +216,7 @@ static void visual(BHPlayerForceControl *control, float channels[15], const floa
     }
 }
 static int damped_thrust(BHPlayerForceControl *control, int skip, float thrust_gain, double forward_drag,
-                         double steering_gain)
+                         double steering_gain, int vanos)
 {
     BHEntity *entity;
     BHPhysicsState *physics;
@@ -271,18 +289,18 @@ static int damped_thrust(BHPlayerForceControl *control, int skip, float thrust_g
             return 0;
         }
     }
-    visual(control, channels, old, 3);
+    visual(control, channels, old, 3, vanos);
     return 1;
 }
 int bh_player_force_control_b(BHPlayerForceControl *control, float unused, int skip)
 {
     (void)unused;
-    return damped_thrust(control, skip, 35.0f, .4, 2.75);
+    return damped_thrust(control, skip, 35.0f, .4, 2.75, 0);
 }
 int bh_player_force_control_vanos(BHPlayerForceControl *control, float unused, int skip)
 {
     (void)unused;
-    return damped_thrust(control, skip, 28.0f, .5, 2.2);
+    return damped_thrust(control, skip, 28.0f, .5, 2.2, 1);
 }
 /* Variants A/C/D share the up-vector stabilizer and drag construction. C/D
    additionally couple three player control scalars into the local targets.
@@ -407,7 +425,7 @@ static int stabilized(BHPlayerForceControl *control, float dt, int skip, int var
             return 0;
         }
     }
-    visual(control, channels, old, variant);
+    visual(control, channels, old, variant, 0);
     return 1;
 }
 int bh_player_force_control_a(BHPlayerForceControl *control, float dt, int skip)
