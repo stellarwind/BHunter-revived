@@ -14,8 +14,9 @@ def pack_level(source, output):
         raise FileNotFoundError(source / "level.lev")
 
     files = [source / "level.lev"]
-    if (source / "level.pth").is_file():
-        files.append(source / "level.pth")
+    for optional in ("level.pth", "bot-spawns.txt"):
+        if (source / optional).is_file():
+            files.append(source / optional)
     for folder in ("bsp", "textures", "sound"):
         files.extend(path for path in (source / folder).rglob("*") if path.is_file())
     files.sort(key=lambda path: path.relative_to(source).as_posix().lower())

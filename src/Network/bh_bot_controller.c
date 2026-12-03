@@ -3,6 +3,8 @@
 #include "../Game/Weapons/bh_target_steering.h"
 #include "../Math/bh_rotation.h"
 #include "../World/Routes/bh_route_query.h"
+#include "../Assets/bh_vfile.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,13 +98,66 @@ static void record_shot(BHMultiplayerBot *bot, unsigned int weapon)
     bot->firing = 1;
 }
 
+/* Optional package metadata, separate from the recovered level.lev records.
+   Version 1: header "BH_BOT_SPAWNS 1", then x y z yaw_degrees per line.
+   Missing/empty lists retain the original human-start fallback. */
+static int load_custom_starts(BHBotController *ai)
+{
+    BHVFile *file = bh_vfile_open_level("bot-spawns.txt");
+    char line[257], extra;
+    int version;
+    if (!file)
+        return bh_vfile_error() == BH_VFILE_NOT_FOUND;
+    int ok = bh_vfile_gets(line, 256, file) &&
+        sscanf(line, "BH_BOT_SPAWNS %d %c", &version, &extra) == 1 && version == 1;
+    while (ok && bh_vfile_gets(line, 256, file))
+    {
+        char *text = line;
+        while (isspace((unsigned char)*text))
+            ++text;
+        if (!*text || *text == '#')
+            continue;
+        BHPlayerCameraStart start = {0};
+        float yaw;
+        if (ai->custom_start_count == BH_NETWORK_PLAYERS - 1 ||
+            sscanf(text, "%f %f %f %f %c", &start.position.x, &start.position.y, &start.position.z, &yaw, &extra) != 4 ||
+            !isfinite(start.position.x) || !isfinite(start.position.y) || !isfinite(start.position.z) || !isfinite(yaw))
+        {
+            ok = 0;
+            break;
+        }
+        BHWorldGeometry *world = route_room(ai->actors.pursuit.navigation, &start.position);
+        BHVec3 clamped = start.position;
+        if (!world)
+        {
+            ok = 0;
+            break;
+        }
+        bh_world_clamp_point(world, &clamped);
+        if (bh_bot_distance_squared(&start.position, &clamped) > .0001)
+        {
+            ok = 0;
+            break;
+        }
+        for (unsigned int i = 0; i < ai->custom_start_count; ++i)
+            if (bh_bot_distance_squared(&start.position, &ai->custom_starts[i].position) < .0001)
+                ok = 0;
+        if (!ok)
+            break;
+        start.angles.x = remainderf(yaw, 360) * (BH_PI_F / 180);
+        ai->custom_starts[ai->custom_start_count++] = start;
+    }
+    bh_vfile_close(file);
+    return ok;
+}
+
 int bh_bot_controller_init(BHBotController *ai, const BHActorPursuitRouteContext *source)
 {
     memset(ai, 0, sizeof(*ai));
     if (!source || !source->navigation || !source->navigation->node_count ||
         !bh_entities_init(&ai->pool, BH_NETWORK_PLAYERS, NULL))
         return 0;
-    if (!bh_network_bot_actor_simulation_init(&ai->actors, source, &ai->pool))
+    if (!bh_network_bot_actor_simulation_init(&ai->actors, source, &ai->pool) || !load_custom_starts(ai))
     {
         bh_bot_controller_close(ai);
         return 0;
@@ -130,7 +185,25 @@ void bh_bot_controller_close(BHBotController *ai)
 
 int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraStart *starts, uint32_t *random)
 {
-    BHVec3 position = starts[slot].position;
+    unsigned int spawn_index = BH_NETWORK_PLAYERS;
+    if (ai->custom_start_count)
+    {
+        unsigned int available[BH_NETWORK_PLAYERS - 1], count = 0;
+        for (unsigned int i = 0; i < ai->custom_start_count; ++i)
+        {
+            unsigned int other;
+            for (other = 0; other < BH_NETWORK_PLAYERS; ++other)
+                if (other != slot && ai->slots[other].ship && ai->slots[other].spawn_index == i)
+                    break;
+            if (other == BH_NETWORK_PLAYERS)
+                available[count++] = i;
+        }
+        /* Seven authored points cover all seven bot slots. Smaller authored
+           lists may reuse their points once every point is assigned. */
+        spawn_index = count ? available[bh_bot_random(random) % count] : bh_bot_random(random) % ai->custom_start_count;
+    }
+    const BHPlayerCameraStart *start = spawn_index < ai->custom_start_count ? ai->custom_starts + spawn_index : starts + slot;
+    BHVec3 position = start->position;
     BHWorldGeometry *world = route_room(ai->actors.pursuit.navigation, &position);
     if (!world)
         return 0;
@@ -143,6 +216,7 @@ int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraSta
     bot->brain = brain;
     bot->ship = &bot->pose;
     bot->slot = slot;
+    bot->spawn_index = spawn_index;
     bot->killer = bot->target_slot = BH_NETWORK_PLAYERS;
     bot->shield_frames = 5 * 30;
     bh_world_clamp_point(world, &position);
@@ -173,6 +247,14 @@ int bh_bot_spawn(BHBotController *ai, unsigned int slot, const BHPlayerCameraSta
     bot->pose.basis[0] = (BHVec3){1, 0, 0};
     bot->pose.basis[1] = (BHVec3){0, 1, 0};
     bot->pose.basis[2] = (BHVec3){0, 0, 1};
+    if (spawn_index < ai->custom_start_count)
+    {
+        BHMat34 matrix = {.m = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        bot->pose.euler = start->angles;
+        bh_mat34_rotate_y(start->angles.x, &matrix);
+        for (unsigned int i = 0; i < 3; ++i)
+            bot->pose.basis[i] = (BHVec3){matrix.m[0][i], matrix.m[1][i], matrix.m[2][i]};
+    }
     return 1;
 }
 

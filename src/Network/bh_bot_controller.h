@@ -24,6 +24,7 @@ typedef struct BHMultiplayerBot
     BHEntity *collision_entity;
     unsigned char shot[5];
     int firing;
+    unsigned int spawn_index; /* Source-owned custom spawn identity, retained for this life. */
 } BHMultiplayerBot;
 
 typedef struct BHBotController
@@ -32,6 +33,8 @@ typedef struct BHBotController
     BHNetworkBotActorSimulation actors;
     BHWorldSegmentContext *collision;
     BHMultiplayerBot slots[BH_NETWORK_PLAYERS];
+    BHPlayerCameraStart custom_starts[BH_NETWORK_PLAYERS - 1];
+    unsigned int custom_start_count;
 } BHBotController;
 
 uint32_t bh_bot_random(uint32_t *);
