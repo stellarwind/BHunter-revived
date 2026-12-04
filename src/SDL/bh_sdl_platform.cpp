@@ -15,6 +15,10 @@
 
 namespace
 {
+const unsigned char window_icon[] = {
+#embed "../Resources/bhunter.bmp"
+};
+
 using bh_sdl_diagnostics::set_error;
 SDL_Window *window;
 bool quitting, hidden, renderer_open;
@@ -211,6 +215,11 @@ extern "C"
             return 0;
         }
         bh_sdl_input::set_window(window);
+        if (SDL_Surface *icon = SDL_LoadBMP_IO(SDL_IOFromConstMem(window_icon, sizeof(window_icon)), true))
+        {
+            SDL_SetWindowIcon(window, icon);
+            SDL_DestroySurface(icon);
+        }
         SDL_SetWindowMinimumSize(window, 640, 480);
         SDL_SetWindowPosition(window, bh_game_settings.window_x, bh_game_settings.window_y);
         int count = 0;

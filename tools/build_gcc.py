@@ -85,7 +85,7 @@ def main():
     cd.add_argument("--enable-cd-audio", dest="skip_cd_check", action="store_false")
     parser.set_defaults(skip_cd_check=True)
     args = parser.parse_args()
-    executable = "BHunter-source" if linux else "BHunter-source.exe"
+    executable = "BHUNTER" if linux else "BHUNTER.exe"
     architecture = ["-m32", "-march=i686", "-mfpmath=387"] if linux else []
     compiler_target = r"(?:i[3-6]86|x86_64)-.*linux-.*" if linux else r"i[3-6]86-w64-mingw32"
     for name in ("cc", "cxx"):
@@ -124,7 +124,7 @@ def main():
     dependencies = [
         path
         for path in (ROOT / "src").rglob("*")
-        if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".inc", ".slang"}
+        if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".inc", ".slang", ".bmp"}
     ]
     # ENet 1.3.18, upstream commit 2662c0de09e36f2a2030ccc2c528a3e4c9e8138a.
     enet = ROOT / "third_party/enet"
