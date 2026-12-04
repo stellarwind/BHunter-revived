@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,39 @@ from prepare_sdl3 import (
 from stage_levels import stage_levels
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def stage_window_icon(cache_dir):
+    """Decode the original indexed ICO into an embedded SDL RGBA surface."""
+    data = (ROOT / "src/Resources/bhunter.ico").read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", data)
+    if reserved or kind != 1:
+        raise ValueError("Invalid application icon")
+    entries = [struct.unpack_from("<BBBBHHII", data, 6 + 16 * i) for i in range(count)]
+    # The retail ICO leaves directory planes/bit-depth at zero; use its DIB header.
+    entry = next(item for item in entries if item[0:2] == (32, 32) and
+                 struct.unpack_from("<H", data, item[7] + 14)[0] == 8)
+    image = data[entry[7]:entry[7] + entry[6]]
+    header_size, width, height, planes, bits, compression = struct.unpack_from("<IiiHHI", image)
+    if (width, height, planes, bits, compression) != (32, 64, 1, 8, 0):
+        raise ValueError("Expected the original 32x32, 256-color application icon")
+    colors = struct.unpack_from("<I", image, 32)[0] or 256
+    pixels_offset = header_size + colors * 4
+    mask_offset = pixels_offset + 32 * 32
+    pixels = []
+    for y in range(32):
+        row = 31 - y
+        for x in range(32):
+            index = image[pixels_offset + row * 32 + x]
+            blue, green, red, _ = struct.unpack_from("<BBBB", image, header_size + index * 4)
+            alpha = 0 if image[mask_offset + row * 4 + x // 8] & (0x80 >> (x % 8)) else 255
+            pixels.extend((red, green, blue, alpha))
+    text = "/* Generated from src/Resources/bhunter.ico. */\nstatic const unsigned char bhunter_icon_rgba[] = {\n"
+    text += "\n".join("    " + ", ".join(str(value) for value in pixels[i:i + 32]) + "," for i in range(0, len(pixels), 32))
+    target = cache_dir / "bhunter_icon.h"
+    content = (text + "\n};\n").encode("ascii")
+    if not target.exists() or target.read_bytes() != content:
+        target.write_bytes(content)
 
 
 def stage_runtime(out):
@@ -85,7 +119,7 @@ def main():
     cd.add_argument("--enable-cd-audio", dest="skip_cd_check", action="store_false")
     parser.set_defaults(skip_cd_check=True)
     args = parser.parse_args()
-    executable = "BHunter-source" if linux else "BHunter-source.exe"
+    executable = "BHUNTER" if linux else "BHUNTER.exe"
     architecture = ["-m32", "-march=i686", "-mfpmath=387"] if linux else []
     compiler_target = r"(?:i[3-6]86|x86_64)-.*linux-.*" if linux else r"i[3-6]86-w64-mingw32"
     for name in ("cc", "cxx"):
@@ -124,7 +158,7 @@ def main():
     dependencies = [
         path
         for path in (ROOT / "src").rglob("*")
-        if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".inc", ".slang"}
+        if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".inc", ".slang", ".ico", ".rc"}
     ]
     # ENet 1.3.18, upstream commit 2662c0de09e36f2a2030ccc2c528a3e4c9e8138a.
     enet = ROOT / "third_party/enet"
@@ -261,6 +295,15 @@ def main():
             cache_path.write_text(json.dumps(cache, indent=2) + "\n")
     if args.compile_one:
         return
+    stage_window_icon(cache_dir)
+    if not linux:
+        windres = shutil.which("windres")
+        if not windres:
+            parser.error("windres is required to embed the Windows application icon")
+        resource = objects_dir / "bhunter_resources.o"
+        run([windres, "--target=pe-i386", "-I", ROOT / "src/Resources", "-i", ROOT / "src/Resources/bhunter.rc",
+             "-o", resource, "-O", "coff"])
+        objects.append(resource)
     response = cache_dir / "objects.rsp"
     response.write_text(
         "\n".join('"' + str(obj).replace("\\", "/") + '"' for obj in objects) + "\n"
@@ -289,6 +332,7 @@ def main():
             *architecture,
             *(["-g"] if args.symbols else []),
             *platform_flags,
+            "-I" + str(cache_dir),
             ROOT / "src/SDL/bh_sdl_gpu.cpp",
             ROOT / "src/SDL/bh_sdl_platform.cpp",
             ROOT / "src/SDL/bh_sdl_text.cpp",

@@ -1,5 +1,6 @@
 #include "../Platform/bh_platform.h"
 #include "../Config/bh_game_settings.h"
+#include "bhunter_icon.h"
 #include "bh_sdl_audio.h"
 #include "../Graphics/bh_video_layout.h"
 #include "bh_sdl_diagnostics.h"
@@ -211,6 +212,13 @@ extern "C"
             return 0;
         }
         bh_sdl_input::set_window(window);
+        if (SDL_Surface *icon = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGBA32))
+        {
+            for (int row = 0; row < 32; ++row)
+                memcpy(static_cast<unsigned char *>(icon->pixels) + row * icon->pitch, bhunter_icon_rgba + row * 128, 128);
+            SDL_SetWindowIcon(window, icon);
+            SDL_DestroySurface(icon);
+        }
         SDL_SetWindowMinimumSize(window, 640, 480);
         SDL_SetWindowPosition(window, bh_game_settings.window_x, bh_game_settings.window_y);
         int count = 0;

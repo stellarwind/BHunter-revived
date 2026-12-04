@@ -4,12 +4,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Network/bh_network_game.h"
+
+static int parse_port(const char *number, unsigned long *port)
+{
+    char *end;
+    unsigned long value = strtoul(number, &end, 10);
+    if (*number < '0' || *number > '9' || *end || !value || value > 65535)
+        return 0;
+    *port = value;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *assets = 0, *settings = 0, *level = NULL;
     int i, result, profile = 0, network = 0, vehicle = -1, bots = -1;
     unsigned long port = BH_NETWORK_PORT;
+    int explicit_port = 0;
     const char *address = NULL;
+    char join_host[16];
     for (i = 1; i < argc; ++i)
     {
 #ifdef DEBUGGING
@@ -29,10 +42,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--port") && i + 1 < argc)
         {
             const char *number = argv[++i];
-            char *end;
-            port = strtoul(number, &end, 10);
-            if (*number < '0' || *number > '9' || *end || !port || port > 65535)
+            if (!parse_port(number, &port))
                 return 2;
+            explicit_port = 1;
         }
         else if (!strcmp(argv[i], "--vehicle") && vehicle < 0 && i + 1 < argc)
         {
@@ -71,6 +83,25 @@ int main(int argc, char **argv)
         }
         else
             return 2;
+    }
+    if (address)
+    {
+        const char *separator = strchr(address, ':');
+        if (separator)
+        {
+            size_t length = (size_t)(separator - address);
+            unsigned long inline_port;
+            if (!length || length >= sizeof(join_host) || !parse_port(separator + 1, &inline_port))
+            {
+                fprintf(stderr, "--join expects IPv4[:port], with a port from 1 to 65535.\n");
+                return 2;
+            }
+            memcpy(join_host, address, length);
+            join_host[length] = 0;
+            address = join_host;
+            if (!explicit_port)
+                port = inline_port;
+        }
     }
     if (address && level)
     {
