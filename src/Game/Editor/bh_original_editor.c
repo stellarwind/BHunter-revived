@@ -390,6 +390,24 @@ static int platform(BHOriginalEditor *app, int hidden)
     return 1;
 }
 
+static void original_editor_layout_text(BHOriginalEditor *app)
+{
+    /* The baked overlay font reaches 24 rows below its text origin. Keep the
+       recovered clipboard line (y=455) above the standalone host's footer. */
+    for (unsigned long i = 0; i < app->queue.count; ++i)
+    {
+        BHDrawCommand *command = app->queue.commands + i;
+        if (command->kind != BH_DRAW_GDI_TEXT)
+            continue;
+        short x = (short)command->resource, y = (short)(command->resource >> 16);
+        if (x < 4)
+            x = 4; /* Some glyphs have a negative left bearing. */
+        if (y >= 455)
+            y = (short)(app->height - 56);
+        command->resource = (unsigned short)x | ((unsigned long)(unsigned short)y << 16);
+    }
+}
+
 static int render_frame(BHOriginalEditor *app, BHDrawQueue *queue)
 {
     int ok;
@@ -790,7 +808,8 @@ int bh_original_editor_run(const char *input, const char *output, int check)
                     failure(app, 12);
                     break;
                 }
-        bh_gdi_text_queue(&app->queue, 0, 470, saved < 0 ? "Save failed - check output path" :
+        original_editor_layout_text(app);
+        bh_gdi_text_queue(&app->queue, 4, (short)(app->height - 28), saved < 0 ? "Save failed - check output path" :
                           saved ? "Saved | Ctrl+S: save | Esc: quit" : "Ctrl+S: save | Esc: quit | Hold M: catalog", 0xffffff);
         if (app->error || !render_frame(app, &app->queue) || bh_renderer_surface_present(app->primary) != DD_OK)
         {

@@ -60,16 +60,17 @@ See [How to play](HOWTOPLAY.md) for controls.
 
 ## Build
 
-Requires Python 3.10+ and a **32-bit MinGW-w64 GCC toolchain** with `gcc` and `g++` on PATH. SDL3 is downloaded automatically on the first build.
+Run the Python build scripts from the source checkout. On Windows, use Python 3.10+ and a **32-bit MinGW-w64 GCC toolchain** with `gcc` and `g++` on PATH. SDL3 is downloaded automatically for the game and editor; the dedicated server does not use SDL3.
 
-Place your original `Bhunter.bin` in `GAME_DATA` or `build/GAME_DATA`, then run:
+For the game and editor, place your original `Bhunter.bin` in `GAME_DATA` or `build/GAME_DATA` before building. Choose the script for the executable you need:
 
-```bat
-tools\build.cmd
-build\BHunter-source.exe
-```
+| Target | Build command |
+|---|---|
+| Game | `python tools/build_game.py` |
+| Dedicated server | `python tools/build_server.py` |
+| Original level editor | `python tools/build_editor.py` |
 
-The game and required DLLs are written directly to `build/`. Keep them together when moving the game.
+Keep the game or editor executable with its staged DLLs and `GAME_DATA` directory when moving it.
 
 ### Native Linux build
 
@@ -78,9 +79,11 @@ The game builds for 32-bit x86. Install GCC and G++ with 32-bit C and C++ librar
 Place `Bhunter.bin` in `GAME_DATA` as above, then run:
 
 ```sh
-python3 tools/build_gcc.py --incremental
-./build/linux-x86/BHunter-source
+python3 tools/build_game.py --incremental
+./build/linux-x86/BHUNTER
 ```
+
+Use `python3 tools/build_server.py` for `build_server/BHunter-server`, or `python3 tools/build_editor.py` for `build/linux-x86/editor/BHunter-editor`. The dedicated server needs GCC and the 32-bit C libraries, but no SDL3 or Vulkan runtime.
 
 ## AI disclaimer
 
