@@ -302,7 +302,7 @@ def main(editor=False):
             *platform_flags,
             ROOT / "src/SDL/bh_sdl_gpu.cpp",
             ROOT / "src/SDL/bh_sdl_platform.cpp",
-            ROOT / "src/SDL/bh_sdl_text.cpp",
+            ROOT / ("src/Game/Editor/bh_editor_text.cpp" if editor else "src/SDL/bh_sdl_text.cpp"),
             ROOT / "src/SDL/bh_sdl_input.cpp",
             ROOT / "src/SDL/bh_sdl_audio.cpp",
             ROOT / "src/Config/bh_game_settings.cpp",

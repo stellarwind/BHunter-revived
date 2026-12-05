@@ -23,14 +23,23 @@
 #include "../../Assets/bh_level_records.h"
 #include "../../Assets/bh_vfile.h"
 #include "../../Math/bh_fp.h"
+#include "../../Math/bh_rotation.h"
 #include "../../Graphics/bh_render_interpolation.h"
 #include "../Entities/bh_field_access.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
+#include <math.h>
 #define EDITOR_WORLD_CAPACITY 6000
+#define EDITOR_CATALOG_LABEL_HEIGHT 48
 #define N(a) (sizeof(a) / sizeof((a)[0]))
+typedef struct BHEditorPreviewBounds
+{
+    BHVec3 center;
+    float radius;
+} BHEditorPreviewBounds;
+
 typedef struct BHOriginalEditor
 {
     int hardware, fullscreen, error;
@@ -96,6 +105,7 @@ typedef struct BHOriginalEditor
     BHScriptLifetimeContext lifetime;
     BHScriptParse parser;
     BHScriptBlocks blocks;
+    BHEditorPreviewBounds preview_bounds[600];
     BHEntityPool pool;
     BHEditorWorld editor_world;
     BHEditorControl editor;
@@ -392,6 +402,10 @@ static int platform(BHOriginalEditor *app, int hidden)
 
 static void original_editor_layout_text(BHOriginalEditor *app)
 {
+    /* Catalog labels already follow its scrolling grid, including offscreen
+       rows. Applying the scene footer layout would detach them from cells. */
+    if (app->editor_world.catalog_open)
+        return;
     /* The baked overlay font reaches 24 rows below its text origin. Keep the
        recovered clipboard line (y=455) above the standalone host's footer. */
     for (unsigned long i = 0; i < app->queue.count; ++i)
@@ -408,8 +422,97 @@ static void original_editor_layout_text(BHOriginalEditor *app)
     }
 }
 
+static int original_editor_preview_bounds(BHOriginalEditor *app)
+{
+    for (unsigned long i = 0; i < app->blocks.count; ++i)
+    {
+        const BHDrawResource *resource = bh_render_resources_lookup(app->blocks.blocks[i].resource, &app->resources);
+        if (!resource || resource->tag != BH_RESOURCE_TAG_MODEL)
+            return failure(app, 9);
+        const BHModel *model = resource->data.model.instance->model;
+        if (!model || !model->vertex_count)
+            return failure(app, 9);
+        BHVec3 low = {INFINITY, INFINITY, INFINITY}, high = {-INFINITY, -INFINITY, -INFINITY};
+        for (unsigned long j = 0; j < model->vertex_count; ++j)
+        {
+            const BHBspVertex *v = model->vertices + j;
+            low.x = fminf(low.x, v->x); high.x = fmaxf(high.x, v->x);
+            low.y = fminf(low.y, v->y); high.y = fmaxf(high.y, v->y);
+            low.z = fminf(low.z, v->z); high.z = fmaxf(high.z, v->z);
+        }
+        app->preview_bounds[i].center = (BHVec3){(low.x + high.x) * .5f,
+            (low.y + high.y) * .5f, (low.z + high.z) * .5f};
+        float dx = high.x - low.x, dy = high.y - low.y, dz = high.z - low.z;
+        app->preview_bounds[i].radius = fmaxf(.01f, sqrtf(dx * dx + dy * dy + dz * dz) * .5f);
+    }
+    return 1;
+}
+
+/* Typed view of the existing model-command payload, not entity storage. */
+typedef struct BHEditorPreviewPose
+{
+    BHVec3 position, angles;
+    float modulation;
+} BHEditorPreviewPose;
+static_assert(sizeof(BHEditorPreviewPose) == 28 && offsetof(BHEditorPreviewPose, angles) == 12 &&
+              offsetof(BHEditorPreviewPose, modulation) == 24, "model preview command payload");
+
+static void original_editor_layout_catalog(BHOriginalEditor *app)
+{
+    if (!app->editor_world.catalog_open)
+        return;
+    float step = (float)(app->browser.height / 5);
+    float focal = (float)((app->view.width * .5) / tan(app->view.fov * .5));
+    float origin_x = app->view.origin_x + app->view.width * .5f;
+    float origin_y = app->view.origin_y + app->view.height * .5f;
+    for (unsigned long i = 0; i < app->queue.count; ++i)
+    {
+        BHDrawCommand *command = app->queue.commands + i;
+        if (command->kind != BH_DRAW_MODEL_RESOURCE)
+            continue;
+        unsigned long index;
+        for (index = 0; index < app->blocks.count; ++index)
+            if (app->blocks.blocks[index].resource == command->resource)
+                break;
+        if (index == app->blocks.count)
+            continue;
+        BHEditorPreviewPose pose;
+        memcpy(&pose, command->words, sizeof(pose));
+        BHMat34 rotation = {0};
+        rotation.m[0][0] = rotation.m[1][1] = rotation.m[2][2] = 1;
+        bh_mat34_rotate_y(pose.angles.x, &rotation);
+        bh_mat34_rotate_x(pose.angles.y, &rotation);
+        bh_mat34_rotate_z(pose.angles.z, &rotation);
+        BHVec3 center;
+        bh_mat34_transform_point(&rotation, &app->preview_bounds[index].center, &center);
+        float x = ((float)(index % app->blocks.columns) + app->browser.offset_x + .5f) * step;
+        /* Reserve two label lines above the mesh: model name and room/prop. */
+        float top = ((float)(index / app->blocks.columns) + app->browser.offset_y) * step;
+        float y = top + (step + EDITOR_CATALOG_LABEL_HEIGHT) * .5f;
+        float radius = app->preview_bounds[index].radius;
+        float depth = radius + radius * (focal + fmaxf(fabsf(x - origin_x), fabsf(y - origin_y))) /
+            ((step - EDITOR_CATALOG_LABEL_HEIGHT) * .45f);
+        pose.position = (BHVec3){(x - origin_x) * depth / focal - center.x,
+            (y - origin_y) * depth / focal - center.y, depth - center.z};
+        memcpy(command->words, &pose, sizeof(pose));
+        unsigned long portals = app->blocks.blocks[index].model.portal_count;
+        char label[32];
+        if (portals)
+            snprintf(label, sizeof(label), "Room - %lu portals", portals);
+        else
+            strcpy(label, "Prop");
+        if (bh_gdi_text_queue(&app->queue, (short)(x - step * .5f + 4), (short)(top + 24),
+                              label, portals ? 0x9fe0c0 : 0xc0ccd6) != 1)
+        {
+            failure(app, 12);
+            return;
+        }
+    }
+}
+
 static int render_frame(BHOriginalEditor *app, BHDrawQueue *queue)
 {
+    bh_original_editor_text_catalog(app->editor_world.catalog_open);
     int ok;
     BHDrawQueue *saved;
     if (!restore_display(app))
@@ -729,7 +832,8 @@ int bh_original_editor_run(const char *input, const char *output, int check)
         (unsigned long)bh_texture_image_load(&app->render_mode.engine.textures, "red.bmp");
     if (!app->editor_world.horizon_image || !app->editor_world.line_image || !app->editor_world.selection_image ||
         !bh_texture_policy_set(&app->render_mode.engine.textures, 1, 0xff00ff) ||
-        !bh_script_blocks_load(&app->blocks, "bsp\\blocks.txt") || !original_editor_load(app, input) ||
+        !bh_script_blocks_load(&app->blocks, "bsp\\blocks.txt") || !original_editor_preview_bounds(app) ||
+        !original_editor_load(app, input) ||
         !bh_editor_input_setup(&app->editor_input))
         goto done;
     app->editor.select_sound = app->browser.select_sound = bh_sound_load(&app->sounds, "sound\\blip.wav", 10, .5f, 0, 2);
@@ -808,6 +912,7 @@ int bh_original_editor_run(const char *input, const char *output, int check)
                     failure(app, 12);
                     break;
                 }
+        original_editor_layout_catalog(app);
         original_editor_layout_text(app);
         bh_gdi_text_queue(&app->queue, 4, (short)(app->height - 28), saved < 0 ? "Save failed - check output path" :
                           saved ? "Saved | Ctrl+S: save | Esc: quit" : "Ctrl+S: save | Esc: quit | Hold M: catalog", 0xffffff);
