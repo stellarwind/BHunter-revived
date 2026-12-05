@@ -7,9 +7,10 @@
 
 static int parse_port(const char *number, unsigned long *port)
 {
-    char *end;
-    unsigned long value = strtoul(number, &end, 10);
-    if (*number < '0' || *number > '9' || *end || !value || value > 65535)
+    if (!*number || number[strspn(number, "0123456789")])
+        return 0;
+    unsigned long value = strtoul(number, NULL, 10);
+    if (!value || value > 65535)
         return 0;
     *port = value;
     return 1;
