@@ -26,10 +26,13 @@ from stage_levels import stage_levels
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stage_runtime(out):
+def stage_runtime(out, *, editor=False):
     """Stage only game assets, leaving saves and player settings untouched."""
     staged = {}
-    for folder, name in (("GAME_DATA", "Bhunter.bin"), ("MUSIC_DATA", "track02.ogg"), ("MUSIC_DATA", "track02.wav")):
+    assets = [("GAME_DATA", "Bhunter.bin")]
+    if not editor:
+        assets.extend((("MUSIC_DATA", "track02.ogg"), ("MUSIC_DATA", "track02.wav")))
+    for folder, name in assets:
         target = out / folder / name
         candidates = [ROOT / folder / name, ROOT / "build" / folder / name]
         source = next(
@@ -152,7 +155,7 @@ def main(editor=False):
     }
     if not args.compile_one:
         try:
-            record["assets"] = stage_runtime(out)
+            record["assets"] = stage_runtime(out, editor=editor)
         except (OSError, shutil.Error) as error:
             record["error"] = str(error)
             (cache_dir / "build.json").write_text(json.dumps(record, indent=2) + "\n")
