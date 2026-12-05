@@ -123,7 +123,7 @@ The first command starts solo flight. The second hosts the arena. Every player n
 
 The source checkout includes `levels/downtown.bhlevel`. Downtown loads retail textures from your installed `Bhunter.bin`.
 
-To package another level, put its placement file at `level.lev` and add its custom assets under `bsp/`, `textures/`, and `sound/` as needed. Include a `bsp/blocks.txt` for a custom block library and define starts with the block scripts. You can include a `level.pth` navigation cache. Run `python tools/pack_level.py path/to/level build/GAME_DATA/my-level.bhlevel` and share the resulting file.
+To package another level, put its placement file at `level.lev` and add its custom assets under `bsp/`, `textures/`, and `sound/` as needed. Include a `bsp/blocks.txt` for a custom block library and define starts with the block scripts. You can include a `level.pth` navigation cache. Level packaging is maintained in local internal tooling and is not included in the public build tools.
 
 ## Original single-player cheats
 

@@ -58,15 +58,18 @@ def stage_runtime(out):
     return staged
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(editor=False):
+    parser = argparse.ArgumentParser(
+        description="Build the original standalone BHunter editor." if editor else __doc__
+    )
     linux = sys.platform.startswith("linux")
     if not linux and os.name != "nt":
         parser.error("The game build supports 32-bit x86 Windows and Linux")
     parser.add_argument("--cc", default=os.environ.get("BH_GCC", "gcc"))
     parser.add_argument("--cxx", default=os.environ.get("BH_GXX", "g++"))
+    default_output = Path("build/linux-x86" if linux else "build")
     parser.add_argument(
-        "--output-dir", type=Path, default=Path("build/linux-x86" if linux else "build")
+        "--output-dir", type=Path, default=default_output / "editor" if editor else default_output
     )
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument(
@@ -85,7 +88,7 @@ def main():
     cd.add_argument("--enable-cd-audio", dest="skip_cd_check", action="store_false")
     parser.set_defaults(skip_cd_check=True)
     args = parser.parse_args()
-    executable = "BHUNTER" if linux else "BHUNTER.exe"
+    executable = ("BHunter-editor" if editor else "BHUNTER") + ("" if linux else ".exe")
     architecture = ["-m32", "-march=i686", "-mfpmath=387"] if linux else []
     compiler_target = r"(?:i[3-6]86|x86_64)-.*linux-.*" if linux else r"i[3-6]86-w64-mingw32"
     for name in ("cc", "cxx"):
@@ -109,6 +112,7 @@ def main():
         "commands": [],
         "target": str(out / executable),
         "toolchain": "gcc",
+        "application": "original-editor" if editor else "game",
         "debugging": args.debugging,
         "symbols": args.symbols,
         "skip_cd_audio_check": args.skip_cd_check,
@@ -136,6 +140,7 @@ def main():
         *(path for _, path in LICENCE_SOURCES),
         embedded_config,
         ROOT / "tools/build_game.py",
+        *([ROOT / "tools/build_editor.py"] if editor else []),
         ROOT / "tools/build_gcc.py",
         ROOT / "tools/prepare_sdl3.py",
         ROOT / "tools/stage_levels.py",
@@ -181,7 +186,10 @@ def main():
         else [
             ROOT / "src" / name
             for name in sorted(
-                set(contexts) | {"Game/bh_game_app.c", "bh_game_main.c"} | ({"Math/bh_random.c"} if linux else set())
+                set(contexts)
+                | ({"Game/Editor/bh_original_editor.c", "bh_editor_main.c"} if editor
+                   else {"Game/bh_game_app.c", "bh_game_main.c"})
+                | ({"Math/bh_random.c"} if linux else set())
             )
         ]
     )
